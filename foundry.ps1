@@ -20,17 +20,17 @@ Report before each stage's first action, including on re-entry, and before askin
 Never skip, answer, reorder or reroute an ask_user gate.
 
 launched: already written by the launcher
-selecting: selection and step 1
-planning: steps 2 through 4.1
-plan-review: every 4.2, including after edits
-plan-approval: 4.3 through 4.5
-implementing: 5.1 through 5.3, including requested changes
-validating: 5.4 through 5.6 and step 6
-code-review: each required repository review except the 5.2 probe; return to the active stage afterward
-fix-approval: 7.1 and 7.2
-pr-raised: immediately after gh pr create or before checks on a continued PR; steps 8 and 9 including new feedback
-awaiting-merge: step 10 only, not monitor registration
-post-merge: steps 11 and 12 including the cleanup confirmation wait
+selecting: choosing the issue and pulling its details and dependencies
+planning: reproducing, researching and drafting the plan
+plan-review: every plan review run, including after edits
+plan-approval: presenting the plan and waiting for acceptance
+implementing: branch setup and code changes, including requested changes
+validating: running tests, verifying the fix and committing
+code-review: each required repository code review except the empty-branch probe; return to the active stage afterward
+fix-approval: presenting the fix and waiting for acceptance
+pr-raised: immediately after gh pr create or before checks on a continued PR; fixing checks and review feedback
+awaiting-merge: handing off and waiting for merge, not monitor registration
+post-merge: syncing, re-verifying and cleanup, including the cleanup confirmation wait
 completed: after cleanup
 stopped: <reason> on any early exit, including no issue, rejection, abandonment or PR closed unmerged
 

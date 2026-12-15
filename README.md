@@ -13,9 +13,8 @@ Run from a valid GitHub checkout without a conflicting `GH_REPO`. Configure Fusi
 settings; the launcher uses `--model auto`. Prepare authentication for the Foundry GitHub App in the caller's
 environment. The expected App bot login is `dotfoundry[bot]`.
 
-Git must ignore `tmp/` (for example, add `tmp/` to `.git\info\exclude`). Run one issue at a time. If the launcher
-cannot write `tmp\foundry_status.txt`, it stops before opening Windows Terminal. It prints the Copilot session ID
-after dispatch, not after the issue workflow or PR completes.
+Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, it stops before opening Windows
+Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
 
 ## Current status
 
