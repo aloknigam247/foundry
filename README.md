@@ -13,5 +13,15 @@ Run from a valid GitHub checkout without a conflicting `GH_REPO`. Configure Fusi
 settings; the launcher uses `--model auto`. Prepare authentication for the Foundry GitHub App in the caller's
 environment. The expected App bot login is `dotfoundry[bot]`.
 
-The launcher opens a new Windows Terminal window and prints the Copilot session ID after dispatch. This does not mean
-the issue workflow or a PR has completed.
+Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, it stops before opening Windows
+Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
+
+## Current status
+
+With Node.js installed, run this separately in the launcher checkout:
+
+```ps1
+node .\dashboard.js
+```
+
+Open http://127.0.0.1:4317/ and reload to see the latest stage, such as `#4 plan-approval`.
