@@ -2,13 +2,12 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet("Bind", "Check", "Commit", "DeleteBranch", "PullRequest", "Push")]
+    [ValidateSet("Check", "Commit", "DeleteBranch", "PullRequest", "Push")]
     [string]$Action,
     [string]$Base,
     [string]$BodyFile,
     [string]$Branch,
     [long]$CommentId,
-    [string]$CommonDirectory,
     [ValidatePattern("^[0-9a-f]{40}$")]
     [string]$ExpectedTip,
     [ValidatePattern("^[0-9a-f]{40}$")]
@@ -18,8 +17,6 @@ param(
     [int]$Number,
     [ValidateSet("Checks", "Create", "DisableAuto", "EnableAuto", "Feedback", "List", "Reply", "Resolve", "View")]
     [string]$Operation,
-    [string]$Repository,
-    [long]$RepositoryId,
     [string]$ThreadId,
     [string]$Title,
     [Parameter(Mandatory)]
@@ -116,7 +113,7 @@ function Invoke-GitHub([string]$Path, [string]$Access, [hashtable]$Data) {
     }
 }
 
-function New-RepositoryAccess([hashtable]$Permissions) {
+function New-RepositoryAccess([hashtable]$Permissions, [long]$Id) {
     $Permissions.metadata = "read"
     foreach ($entry in $Permissions.GetEnumerator()) {
         $grant = $installation.permissions.($entry.Key)
@@ -125,16 +122,16 @@ function New-RepositoryAccess([hashtable]$Permissions) {
         }
     }
     $body = @{ permissions = $Permissions }
-    if ($Action -eq "Bind") {
-        $body.repositories = @($origin.Split("/")[1])
+    if ($Id) {
+        $body.repository_ids = @($Id)
     } else {
-        $body.repository_ids = @($RepositoryId)
+        $body.repositories = @($origin.Split("/")[1])
     }
     $access = Invoke-GitHub "app/installations/$($installation.id)/access_tokens" $jwt $body
     if (!$access.token -or !$access.expires_at -or [DateTimeOffset]$access.expires_at -le [DateTimeOffset]::UtcNow -or
         $access.repositories.Count -ne 1 -or $access.repositories[0].full_name -ne $origin -or
-        !$access.repositories[0].id -or ($Action -ne "Bind" -and $access.repositories[0].id -ne $RepositoryId)) {
-        throw "App access is expired or does not match the original repository. Check the installation and origin."
+        $access.repositories[0].id -le 0 -or ($Id -and $access.repositories[0].id -ne $Id)) {
+        throw "App access is expired or does not match the worktree. Check the installation and origin."
     }
     foreach ($key in @($Permissions.Keys) + @($access.permissions.PSObject.Properties.Name)) {
         if (!$Permissions[$key] -or $access.permissions.$key -ne $Permissions[$key]) {
@@ -246,15 +243,15 @@ function Invoke-PullRequest {
             $arguments = "pr", "view", "$Number", "--json", $fields
         }
     }
-    $access = (New-RepositoryAccess $permissions).token
+    $access = (New-RepositoryAccess $permissions $repo.id).token
     if ($Operation -eq "Create") {
         if ((Invoke-GitHub "repos/$origin/git/ref/heads/$Branch" $access).object.sha -ne $Head) {
             throw "Remote branch changed. Verify the accepted head before creating the PR."
         }
     } elseif ($Operation -ne "List") {
         $pr = Invoke-GitHub "repos/$origin/pulls/$Number" $access
-        if ($pr.head.repo.id -ne $RepositoryId -or $pr.head.ref -cne $Branch -or $pr.base.repo.id -ne $RepositoryId) {
-            throw "PR repository or branch mismatch. Check the original PR binding."
+        if ($pr.head.repo.id -ne $repo.id -or $pr.head.ref -cne $Branch -or $pr.base.repo.id -ne $repo.id) {
+            throw "PR repository or branch mismatch. Check the worktree's origin, PR number and branch."
         }
         if ($Operation -notin "DisableAuto", "View" -and ($pr.head.sha -ne $Head -or $pr.state -ne "open")) {
             throw "PR closed or head changed. Read View and resolve the change before continuing."
@@ -371,7 +368,7 @@ function Send-GitRef([string]$RefSpec, [string]$Lease, [string]$Access) {
 function Publish-Branch {
     Assert-Branch $Branch
     if (!$Head -or $Branch -eq $repo.default_branch) { throw "Require an explicit issue branch and head SHA." }
-    $access = (New-RepositoryAccess @{ contents = "write" }).token
+    $access = (New-RepositoryAccess @{ contents = "write" } $repo.id).token
     $ref = "refs/heads/$Branch"
     $refs = Invoke-GitHub "repos/$origin/git/matching-refs/heads/$Branch" $access
     $tip = ($refs | Where-Object ref -CEQ $ref).object.sha
@@ -411,13 +408,10 @@ foreach ($item in Get-ChildItem Env:) {
     }
 }
 $env:GIT_NO_REPLACE_OBJECTS = "1"
-$common = Invoke-LocalGit rev-parse --path-format=absolute --git-common-dir
-$common = [IO.Path]::GetFullPath($common)
-$origin = Get-Origin
-if ((Invoke-LocalGit rev-parse --is-inside-work-tree) -ne "true" -or
-    ($Action -ne "Bind" -and ($common -ne $CommonDirectory -or $origin -ne $Repository -or $RepositoryId -le 0))) {
-    throw "Use the original repository and clone or one of its linked worktrees. Do not rebind a resumed session."
+if ((Invoke-LocalGit rev-parse --is-inside-work-tree) -ne "true") {
+    throw "Run Foundry from a non-bare Git worktree."
 }
+$origin = Get-Origin
 $jwt = New-AppJwt
 $app = Invoke-GitHub "app" $jwt
 $installation = Invoke-GitHub "repos/$origin/installation" $jwt
@@ -441,10 +435,7 @@ if ($installation.permissions.contents -ne "write" -or $installation.permissions
     throw "Grant dotFoundry Contents and Pull requests write permissions for this repository."
 }
 switch ($Action) {
-    "Bind" {
-        @{ commonDirectory = $common; repository = $repo.full_name; repositoryId = $repo.id } | ConvertTo-Json -Compress
-    }
-    "Check" { "Verified $identity for $origin ($RepositoryId)" }
+    "Check" { "Verified $identity for $origin ($($repo.id))" }
     "Commit" { New-BotCommit }
     "DeleteBranch" { Publish-Branch }
     "PullRequest" { Invoke-PullRequest }

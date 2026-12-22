@@ -40,11 +40,17 @@ arbitrary commands in your account. Never dot-source the helper or substitute pe
 
 ### Recovery
 
-Resume with `copilot --resume <session-id>` from the original clone. Keep the initial prompt's helper path,
-common Git directory, repository name and ID. If they are missing or no longer match, stop rather than rebind.
-Restore the original `origin`, remove conflicting `GH_HOST` or `GH_REPO` overrides, and use full Git history.
-For access failures check the JSON, PEM, system clock, installation selection and approved permissions. Run the
-original prompt's `Check` command again. After an interrupted write, verify the remote state before retrying.
+Resume with `copilot --resume <session-id>` from the intended worktree. Each operation uses the active worktree's
+current `origin`. Switching worktrees or changing `origin` can redirect the next operation to a different repository.
+To check the destination and bot identity from that worktree:
+
+```ps1
+pwsh -NoProfile -File "D:\foundry\foundry_app.ps1" -Worktree $PWD.Path -Action Check
+```
+
+Remove conflicting `GH_HOST` or `GH_REPO` overrides and use full Git history. For access failures check the JSON,
+PEM, system clock, installation selection and approved permissions. After an interrupted write, verify the remote
+state before retrying.
 
 Confirm attribution independently: on GitHub check both commit identities and the PR author. In repository
 activity match the push actor to the exact branch and commit SHA, not just the commit author.

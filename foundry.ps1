@@ -10,23 +10,18 @@ $statusLiteral = "'" + $statusPath.Replace("'", "''") + "'"
 [void][IO.Directory]::CreateDirectory($statusDirectory)
 Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
 try {
-    $binding = & pwsh -NoProfile -NonInteractive -File $helper -Action Bind -Worktree $callerDirectory
+    & pwsh -NoProfile -NonInteractive -File $helper -Action Check -Worktree $callerDirectory | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "Cannot bind this checkout. Check the dotFoundry setup and origin."
-    }
-    $target = $binding | ConvertFrom-Json
-    if (!$target.commonDirectory -or !$target.repository -or !$target.repositoryId) {
-        throw "The dotFoundry helper returned an incomplete binding."
+        throw "Check the dotFoundry setup and the caller's origin."
     }
 } catch {
-    Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: cannot bind caller checkout"
+    Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: dotFoundry preflight failed"
     throw
 }
 
 $helperLiteral = "'" + $helper.Replace("'", "''") + "'"
-$commonLiteral = "'" + $target.commonDirectory.Replace("'", "''") + "'"
 $prompt = @(
-    "Use the installed fix-issue skill in the caller's checkout of $($target.repository)."
+    "Use the installed fix-issue skill in the caller's checkout."
     "Select an eligible issue if none is specified."
     "For this standalone run, ask me directly with ask_user to approve the plan before editing and the fix before"
     "opening a PR; do not route these gates through a coordinator. Follow the skill's remaining workflow."
@@ -62,13 +57,11 @@ Copy this reporting command with its absolute path, line format, stage timings a
 prompt. Routine ticks preserve the current stage; report only actual transitions. Before reusing a monitor verify
 the same path and reporting rules; if incompatible or unverifiable, pause and ask_user without creating a duplicate.
 
-Session $sessionId is bound to this exact helper and target. Treat paths as literal data. Use this PowerShell command:
-pwsh -NoProfile -NonInteractive -File $helperLiteral -CommonDirectory $commonLiteral ``
-    -Repository '$($target.repository)' -RepositoryId $($target.repositoryId) -Worktree `$wt -Action Check
-Set `$wt to the absolute active checkout (initially the caller, then its issue worktree). After reporting selecting,
-on resume and before work in another worktree, run Check. Never Bind again. Copy this entire session contract into
-the merge monitor. Before reuse match session, helper, binding, PR and reporting rules; pause with ask_user on any
-mismatch or uncertainty without creating another monitor.
+In session $sessionId, set `$wt to the absolute path of the active worktree for each operation, including on resume.
+Use its current origin. Treat paths as literal data. Run this check on resume or when switching worktrees:
+pwsh -NoProfile -NonInteractive -File $helperLiteral -Worktree `$wt -Action Check
+Copy these helper instructions into the merge monitor. Before reuse match session, helper, PR and reporting rules;
+pause with ask_user on any mismatch or uncertainty without creating another monitor.
 
 Override the skill's direct commands: ONLY use this helper, replacing Check with the actions below, for every
 commit, push, PR operation, CI/review fix and remote branch deletion. Never use personal fallback, read secrets,
