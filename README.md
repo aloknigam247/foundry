@@ -2,19 +2,52 @@
 
 ## Issue-to-PR launcher
 
-Run from the Foundry checkout:
+Requires PowerShell 7.2+, Windows Terminal, Git for Windows, GitHub CLI (`gh`) and Copilot CLI with `fix-issue`.
+Keep your normal Copilot sign-in and configure Fusion Max in the caller's effective settings. Foundry uses
+`--model auto`. Use a trusted checkout with a single matching GitHub.com HTTPS `origin` for fetch and push.
 
-```ps1
-pwsh -NoProfile -File .\foundry.ps1
+### One-time setup
+
+Install dotFoundry on each target repository. Grant Contents and Pull requests read/write and Checks, Commit
+statuses and Issues read. Keep the App PEM private to your Windows account, outside Git. Set `XDG_CONFIG_HOME`
+to an absolute directory outside Git and create `foundry\config.json` under it:
+
+```json
+{
+  "appId": 6136445,
+  "privateKeyPath": "D:\\private\\dotfoundry.pem"
+}
 ```
 
-Requires PowerShell 7, Windows Terminal, Git, GitHub CLI (`gh`), and Copilot CLI with the `fix-issue` skill installed.
-Run from a valid GitHub checkout without a conflicting `GH_REPO`. Configure Fusion Max in the caller's effective
-settings; the launcher uses `--model auto`. Prepare authentication for the Foundry GitHub App in the caller's
-environment. The expected App bot login is `dotfoundry[bot]`.
+Use the App ID, not the installation ID. Replace the example path with your own. Never paste a key or token into
+Copilot, a command or a Git remote. Use the launcher and helper from a trusted Foundry installation.
+
+### Launch
+
+From the target repository or one of its linked worktrees, using your Foundry checkout path:
+
+```ps1
+pwsh -NoProfile -File "D:\foundry\foundry.ps1"
+```
 
 Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, it stops before opening Windows
 Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
+Approve the plan and fix directly in the session and review the PR on GitHub.
+
+The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`. It verifies `dotfoundry[bot]`
+for commits and obtains fresh repository-scoped App access for publication. This routes Foundry operations, not
+arbitrary commands in your account. Never dot-source the helper or substitute personal authentication.
+
+### Recovery
+
+Resume with `copilot --resume <session-id>` from the original clone. Keep the initial prompt's helper path,
+common Git directory, repository name and ID. If they are missing or no longer match, stop rather than rebind.
+Restore the original `origin`, remove conflicting `GH_HOST` or `GH_REPO` overrides, and use full Git history.
+For access failures check the JSON, PEM, system clock, installation selection and approved permissions. Run the
+original prompt's `Check` command again. After an interrupted write, verify the remote state before retrying.
+
+Confirm attribution independently: on GitHub check both commit identities and the PR author. In repository
+activity match the push actor to the exact branch and commit SHA, not just the commit author.
 
 ## Current status
 
