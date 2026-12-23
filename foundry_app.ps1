@@ -1,25 +1,12 @@
-#requires -Version 7.2
+#requires -Version 7.3
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [Parameter(Mandatory)]
-    [ValidateSet("Check", "Commit", "DeleteBranch", "PullRequest", "Push")]
     [string]$Action,
-    [string]$Base,
-    [string]$BodyFile,
     [string]$Branch,
-    [long]$CommentId,
-    [ValidatePattern("^[0-9a-f]{40}$")]
     [string]$ExpectedTip,
-    [ValidatePattern("^[0-9a-f]{40}$")]
+    [string]$GhArguments,
     [string]$Head,
-    [int]$Issue,
     [string]$MessageFile,
-    [int]$Number,
-    [ValidateSet("Checks", "Create", "DisableAuto", "EnableAuto", "Feedback", "List", "Reply", "Resolve", "View")]
-    [string]$Operation,
-    [string]$ThreadId,
-    [string]$Title,
-    [Parameter(Mandatory)]
     [string]$Worktree
 )
 
@@ -174,7 +161,9 @@ function New-BotCommit {
 }
 
 function Invoke-Gh([string[]]$Arguments, [string]$Access) {
-    $info = [Diagnostics.ProcessStartInfo]::new("gh.exe")
+    $gh = Get-Command gh.exe -CommandType Application -ErrorAction Ignore | Select-Object -First 1
+    if (!$gh) { throw "Install GitHub CLI (gh) and add it to PATH." }
+    $info = [Diagnostics.ProcessStartInfo]::new($gh.Source)
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $Worktree
     $info.RedirectStandardError = $true
@@ -188,122 +177,149 @@ function Invoke-Gh([string[]]$Arguments, [string]$Access) {
         $errors = $child.StandardError.ReadToEndAsync()
         $output = $child.StandardOutput.ReadToEndAsync()
         $child.WaitForExit()
-        if ($child.ExitCode -ne 0 -or $output.Result.Contains($Access)) {
-            throw "GitHub CLI failed. Check App grants, branch protection, PR head and checks before retrying."
-        }
-        $output.Result.TrimEnd()
+        [Console]::Out.Write($output.Result.Replace($Access, "[REDACTED]"))
+        [Console]::Error.Write($errors.Result.Replace($Access, "[REDACTED]"))
+        $child.ExitCode
     } finally {
         $child.Dispose()
     }
 }
 
-function Invoke-PullRequest {
-    $permissions = @{ pull_requests = "read" }
-    if ($Operation -eq "List") {
-        if ($Issue -lt 1) { throw "Specify a positive issue number." }
-        $arguments = "pr", "list", "--state", "open", "--search", "$Issue in:body", "--json",
-            "number,title,url,headRefName,headRefOid"
-    } else {
-        Assert-Branch $Branch
-        if (!$Head -or !$Operation) { throw "Specify the expected PR head SHA and operation." }
-        if ($Operation -eq "Create") {
-            Assert-Branch $Base
-            if (!$Title -or ![IO.Path]::IsPathFullyQualified($BodyFile) -or ![IO.File]::Exists($BodyFile)) {
-                throw "Supply a PR title and absolute body file."
-            }
-            $permissions.contents = "read"
-            $permissions.pull_requests = "write"
-            $arguments = "pr", "create", "--base", $Base, "--head", $Branch, "--title", $Title, "--body-file", $BodyFile
-        } elseif ($Number -lt 1) {
-            throw "Specify a positive PR number."
-        }
+function Read-GhArguments {
+    $usage = "Pass -GhArguments as a nonempty JSON array of strings."
+    try {
+        $document = [Text.Json.JsonDocument]::Parse($GhArguments)
+    } catch {
+        throw $usage
     }
-    switch ($Operation) {
-        "Checks" {
-            $permissions.checks = "read"
-            $permissions.statuses = "read"
-            $arguments = "pr", "checks", "$Number", "--watch", "--interval", "30"
+    try {
+        $root = $document.RootElement
+        if ($root.ValueKind -ne [Text.Json.JsonValueKind]::Array -or $root.GetArrayLength() -eq 0) { throw $usage }
+        $values = [Collections.Generic.List[string]]::new()
+        foreach ($item in $root.EnumerateArray()) {
+            if ($item.ValueKind -ne [Text.Json.JsonValueKind]::String) { throw $usage }
+            $values.Add($item.GetString())
         }
-        { $_ -in "DisableAuto", "EnableAuto" } {
-            $permissions.contents = "write"
-            $permissions.pull_requests = "write"
-            $arguments = "pr", "merge", "$Number"
-            if ($Operation -eq "DisableAuto") {
-                $arguments += "--disable-auto"
-            } else {
-                $arguments += "--auto", "--squash", "--match-head-commit", $Head
-            }
-        }
-        "Feedback" { $permissions.issues = "read" }
-        { $_ -in "Reply", "Resolve" } { $permissions.pull_requests = "write" }
-        "View" {
-            $permissions.checks = "read"
-            $permissions.statuses = "read"
-            $fields = "autoMergeRequest,headRefOid,mergeCommit,mergedAt,reviewDecision,state,statusCheckRollup,url"
-            $arguments = "pr", "view", "$Number", "--json", $fields
-        }
+        , $values.ToArray()
+    } finally {
+        $document.Dispose()
     }
-    $access = (New-RepositoryAccess $permissions $repo.id).token
-    if ($Operation -eq "Create") {
-        if ((Invoke-GitHub "repos/$origin/git/ref/heads/$Branch" $access).object.sha -ne $Head) {
-            throw "Remote branch changed. Verify the accepted head before creating the PR."
-        }
-    } elseif ($Operation -ne "List") {
-        $pr = Invoke-GitHub "repos/$origin/pulls/$Number" $access
-        if ($pr.head.repo.id -ne $repo.id -or $pr.head.ref -cne $Branch -or $pr.base.repo.id -ne $repo.id) {
-            throw "PR repository or branch mismatch. Check the worktree's origin, PR number and branch."
-        }
-        if ($Operation -notin "DisableAuto", "View" -and ($pr.head.sha -ne $Head -or $pr.state -ne "open")) {
-            throw "PR closed or head changed. Read View and resolve the change before continuing."
-        }
-    }
-    if ($Operation -eq "Reply") {
-        if ($CommentId -lt 1 -or ![IO.Path]::IsPathFullyQualified($BodyFile)) {
-            throw "Provide the review comment ID and absolute reply file."
-        }
-        $comment = Invoke-GitHub "repos/$origin/pulls/comments/$CommentId" $access
-        if ($comment.pull_request_url -ne $pr.url) { throw "Review comment belongs to another PR." }
-        $body = @{ body = [IO.File]::ReadAllText($BodyFile) }
-        (Invoke-GitHub "repos/$origin/pulls/$Number/comments/$CommentId/replies" $access $body).html_url
-        return
-    }
-    if ($Operation -in "Feedback", "Resolve") {
-        $query = @'
-query($id:ID!, $cursor:String) {
-  node(id:$id) { ... on PullRequest {
-    reviewThreads(first:100, after:$cursor) {
-      nodes { id isResolved isOutdated comments(first:1) { nodes { databaseId path } } }
-      pageInfo { hasNextPage endCursor }
-    }
-  } }
 }
-'@
-        $threads = @()
-        $variables = @{ id = $pr.node_id }
-        do {
-            $response = Invoke-GitHub graphql $access @{ query = $query; variables = $variables }
-            $page = $response.data.node.reviewThreads
-            if ($response.errors -or !$page) { throw "Cannot verify PR review threads. Check App permissions." }
-            $threads += $page.nodes
-            $variables.cursor = $page.pageInfo.endCursor
-        } while ($page.pageInfo.hasNextPage)
-        if ($Operation -eq "Resolve") {
-            if (!$ThreadId -or $ThreadId -cnotin $threads.id) { throw "Unknown thread for this PR." }
-            $mutation = 'mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}'
-            $result = Invoke-GitHub graphql $access @{ query = $mutation; variables = @{ id = $ThreadId } }
-            if ($result.errors -or !$result.data.resolveReviewThread.thread.isResolved) {
-                throw "Thread not resolved. Check App permissions and the PR."
-            }
-            return "Resolved $ThreadId"
-        }
-        $feedback = @{ threads = $threads }
-        foreach ($path in "issues/$Number/comments", "pulls/$Number/comments", "pulls/$Number/reviews") {
-            $json = Invoke-Gh @("api", "--paginate", "--slurp", "repos/$origin/$path") $access
-            $feedback[$path] = $json | ConvertFrom-Json -NoEnumerate
-        }
-        return $feedback | ConvertTo-Json -Depth 32
+
+function Get-PullRequest([string]$Number, [string]$Access, [switch]$Open) {
+    $pr = Invoke-GitHub "repos/$origin/pulls/$Number" $Access
+    if ($pr.head.repo.id -ne $repo.id -or $pr.base.repo.id -ne $repo.id) {
+        throw "PR repository mismatch. Check the worktree's origin and PR number."
     }
-    Invoke-Gh ($arguments + @("--repo", $origin)) $access
+    if ($Open -and ($pr.state -ne "open" -or $pr.head.sha -ne $Head)) {
+        throw "PR closed or head changed. Read the PR state and resolve the change before continuing."
+    }
+    $pr
+}
+
+function Invoke-GhCommand {
+    $arguments = Read-GhArguments
+    $fields = "autoMergeRequest", "baseRefName", "headRefName", "headRefOid", "mergeCommit", "mergedAt",
+        "reviewDecision", "state", "statusCheckRollup", "url"
+    $lookup = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{repository{databaseId} pullRequest{number}}}}'
+    $number = "[1-9][0-9]{0,18}"
+    $resolve = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{isResolved}}}'
+    $runJson = "--json", "attempt,conclusion,databaseId,event,headBranch,headSha,name,status,url,workflowName"
+    $setting = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){autoMergeAllowed}}'
+    $threads = 'query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,' +
+        'name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{id isResolved ' +
+        'isOutdated comments(first:1){nodes{databaseId path}}}pageInfo{hasNextPage endCursor}}}}}'
+    $base = [regex]::Escape($repo.default_branch)
+    $owner, $name = $origin.Split("/") | ForEach-Object { [regex]::Escape($_) }
+    $path = "repos/$([regex]::Escape($origin))"
+    $pr = "(?<n>$number)"
+    $merge = @{ contents = "write"; pull_requests = "write" }
+    $view = @{ checks = "read"; pull_requests = "read"; statuses = "read" }
+    $shapes = @(
+        @{ Access = @{ pull_requests = "read" }; Vector = "pr", "list", "--state", "open", "--search",
+            "$number in:body", "--json", "number,title,url,headRefName,headRefOid" }
+        @{ Access = @{ contents = "read"; pull_requests = "write" }; Guard = "Create"; Vector = "pr", "create",
+            "--base", $base, "--head", "(?<branch>[^:]+)", "--title", "(?<title>.+)", "--body-file", "(?<file>.+)" }
+        @{ Access = $view; Guard = "Fields"; Vector = "pr", "view", $pr, "--json", "(?<fields>[A-Za-z,]+)" }
+        @{ Access = $view; Vector = "pr", "checks", $pr, "--watch", "--interval", "30" }
+        @{ Access = @{ actions = "read" }; Vector = @("run", "list", "--commit", "[0-9a-f]{40}") + $runJson }
+        @{ Access = @{ actions = "read" }; Vector = @("run", "list", "--branch", $base, "--limit", "5") + $runJson }
+        @{ Access = @{ actions = "read" }; Vector = "run", "view", $number, "--log-failed" }
+        @{ Access = @{ issues = "read" }; Vector = "api", "--paginate", "--slurp", "$path/issues/$number/comments" }
+        @{ Access = @{ pull_requests = "read" }; Vector = "api", "--paginate", "--slurp",
+            "$path/pulls/$number/(comments|reviews)" }
+        @{ Access = @{}; Vector = "api", "--paginate", "$path/rules/branches/$base" }
+        @{ Access = @{ contents = "read" }; Vector = "api", "$path/branches/$base" }
+        @{ Access = @{ pull_requests = "read" }; Vector = "api", "graphql", "--paginate", "--slurp", "-f",
+            "query=$([regex]::Escape($threads))", "-f", "owner=$owner", "-f", "name=$name", "-F", "number=$number" }
+        @{ Access = @{}; Vector = "api", "graphql", "-f", "query=$([regex]::Escape($setting))", "-f", "owner=$owner",
+            "-f", "name=$name" }
+        @{ Access = @{ pull_requests = "write" }; Guard = "Reply"; Vector = "api", "--method", "POST",
+            "$path/pulls/$pr/comments/(?<comment>$number)/replies", "-F", "body=@(?<file>.+)" }
+        @{ Access = @{ pull_requests = "write" }; Guard = "Resolve"; Vector = "api", "graphql", "-f",
+            "query=$([regex]::Escape($resolve))", "-f", "threadId=(?<thread>[A-Za-z0-9+/=_-]+)" }
+        @{ Access = $merge; Guard = "Disable"; Vector = "pr", "merge", $pr, "--disable-auto" }
+        @{ Access = $merge; Guard = "Enable"; Vector = "pr", "merge", $pr, "--auto", "--squash",
+            "--match-head-commit", "(?<sha>[0-9a-f]{40})" }
+    )
+    $shape = $null
+    foreach ($candidate in $shapes) {
+        if ($arguments.Count -ne $candidate.Vector.Count) { continue }
+        $values = @{}
+        for ($i = 0; $i -lt $arguments.Count; $i++) {
+            if ($arguments[$i] -cnotmatch "^(?:$($candidate.Vector[$i]))\z") { break }
+            foreach ($key in $Matches.Keys) { $values[$key] = $Matches[$key] }
+        }
+        if ($i -eq $arguments.Count) {
+            $shape = $candidate
+            break
+        }
+    }
+    if (!$shape) { throw "Unsupported gh arguments. Use an allowlisted command shape for the active origin." }
+    if ($values.file -and (![IO.Path]::IsPathFullyQualified($values.file) -or ![IO.File]::Exists($values.file))) {
+        throw "Provide an existing absolute file path."
+    }
+    if ($shape.Guard -eq "Fields") {
+        $requested = $values.fields.Split(",")
+        if (@($requested | Select-Object -Unique).Count -ne $requested.Count -or
+            @($requested | Where-Object { $_ -cnotin $fields }).Count) {
+            throw "Request only distinct allowlisted pr view JSON fields."
+        }
+    }
+    if ($shape.Guard -in "Create", "Enable", "Reply", "Resolve" -and !$Head) {
+        throw "Supply -Head with the expected PR head SHA."
+    }
+    $access = (New-RepositoryAccess $shape.Access.Clone() $repo.id).token
+    switch ($shape.Guard) {
+        "Create" {
+            $null = Assert-Branch $values.branch
+            if ((Invoke-GitHub "repos/$origin/git/ref/heads/$($values.branch)" $access).object.sha -ne $Head) {
+                throw "Remote branch changed. Verify the accepted head before creating the PR."
+            }
+        }
+        "Disable" { $null = Get-PullRequest $values.n $access }
+        "Enable" {
+            $null = Get-PullRequest $values.n $access -Open
+            if ($values.sha -ne $Head) { throw "Match the auto-merge head commit to -Head." }
+        }
+        "Reply" {
+            $target = Get-PullRequest $values.n $access -Open
+            if ((Invoke-GitHub "repos/$origin/pulls/comments/$($values.comment)" $access).pull_request_url -ne
+                $target.url) {
+                throw "Review comment belongs to another PR."
+            }
+        }
+        "Resolve" {
+            $node = Invoke-GitHub graphql $access @{ query = $lookup; variables = @{ id = $values.thread } }
+            $thread = $node.data.node
+            if ($node.errors -or !$thread.pullRequest.number -or $thread.repository.databaseId -ne $repo.id) {
+                throw "Review thread belongs to another repository. Check the thread ID."
+            }
+            $null = Get-PullRequest $thread.pullRequest.number $access -Open
+        }
+    }
+    if ($arguments[0] -in "pr", "run") { $arguments += "--repo", $origin }
+    Invoke-Gh $arguments $access
 }
 
 function Send-GitRef([string]$RefSpec, [string]$Lease, [string]$Access) {
@@ -394,50 +410,62 @@ function Publish-Branch {
     Send-GitRef "${Head}:$ref" "${ref}:$ExpectedTip" $access
 }
 
-$commandLine = [Environment]::GetCommandLineArgs()
-$fileIndex = [Array]::IndexOf([string[]]($commandLine.ToLowerInvariant()), "-file")
-if ($fileIndex -lt 0 -or $MyInvocation.InvocationName -eq "." -or
-    [IO.Path]::GetFullPath($commandLine[$fileIndex + 1], $PWD.Path) -ne $PSCommandPath -or
-    ![IO.Path]::IsPathFullyQualified($Worktree)) {
-    throw "Run with pwsh -NoProfile -File in a separate process and provide an absolute worktree path."
-}
-$overrides = '^(GH_|GITHUB_|GIT_(ASKPASS|CURL_VERBOSE|TRACE|DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|CONFIG))'
-foreach ($item in Get-ChildItem Env:) {
-    if ($item.Name -match $overrides -and $item.Name -notin "GH_HOST", "GH_REPO") {
-        Remove-Item -LiteralPath "Env:$($item.Name)"
+try {
+    $commandLine = [Environment]::GetCommandLineArgs()
+    $fileIndex = [Array]::IndexOf([string[]]($commandLine.ToLowerInvariant()), "-file")
+    if ($fileIndex -lt 0 -or $MyInvocation.InvocationName -eq "." -or
+        [IO.Path]::GetFullPath($commandLine[$fileIndex + 1], $PWD.Path) -ne $PSCommandPath -or
+        ![IO.Path]::IsPathFullyQualified($Worktree)) {
+        throw "Run with pwsh -NoProfile -File in a separate process and provide an absolute worktree path."
     }
+    if ($Action -notin "Check", "Commit", "DeleteBranch", "Gh", "Push") {
+        throw "Use -Action Check, Commit, DeleteBranch, Gh or Push."
+    }
+    if (@($ExpectedTip, $Head | Where-Object { $_ -and $_ -notmatch '^[0-9a-f]{40}\z' }).Count) {
+        throw "Use full 40-character hex SHAs for -Head and -ExpectedTip."
+    }
+    $overrides = '^(GH_|GITHUB_|GIT_(ASKPASS|CURL_VERBOSE|TRACE|DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|CONFIG))'
+    foreach ($item in Get-ChildItem Env:) {
+        if ($item.Name -match $overrides -and $item.Name -notin "GH_HOST", "GH_REPO") {
+            Remove-Item -LiteralPath "Env:$($item.Name)"
+        }
+    }
+    $env:GIT_NO_REPLACE_OBJECTS = "1"
+    if ((Invoke-LocalGit rev-parse --is-inside-work-tree) -ne "true") {
+        throw "Run Foundry from a non-bare Git worktree."
+    }
+    $origin = Get-Origin
+    $jwt = New-AppJwt
+    $app = Invoke-GitHub "app" $jwt
+    $installation = Invoke-GitHub "repos/$origin/installation" $jwt
+    if ($app.slug -cne "dotfoundry" -or !$app.id -or $installation.app_id -ne $app.id -or
+        !$installation.id -or $installation.account.login -ne $origin.Split("/")[0] -or $installation.suspended_at) {
+        throw "Verify the dotFoundry App and enable its installation for the caller's repository."
+    }
+    $metadata = New-RepositoryAccess @{}
+    $repo = Invoke-GitHub "repos/$origin" $metadata.token
+    if ($repo.id -ne $metadata.repositories[0].id -or $repo.full_name -ne $origin -or !$repo.default_branch) {
+        throw "Repository identity changed. Check origin and the App installation."
+    }
+    $login = "dotfoundry[bot]"
+    $bot = Invoke-GitHub "users/dotfoundry%5Bbot%5D" $metadata.token
+    if ($bot.type -ne "Bot" -or $bot.login -cne $login -or $bot.id -le 0) {
+        throw "Cannot verify the dotFoundry bot account. Check the App registration."
+    }
+    $email = "$($bot.id)+$login@users.noreply.github.com"
+    $identity = "$login <$email>"
+    if ($installation.permissions.contents -ne "write" -or $installation.permissions.pull_requests -ne "write") {
+        throw "Grant dotFoundry Contents and Pull requests write permissions for this repository."
+    }
+    switch ($Action) {
+        "Check" { "Verified $identity for $origin ($($repo.id))" }
+        "Commit" { New-BotCommit }
+        "DeleteBranch" { Publish-Branch }
+        "Gh" { $ghExit = Invoke-GhCommand }
+        "Push" { Publish-Branch }
+    }
+} catch {
+    [Console]::Error.WriteLine("foundry: $($_.Exception.Message)")
+    exit 64
 }
-$env:GIT_NO_REPLACE_OBJECTS = "1"
-if ((Invoke-LocalGit rev-parse --is-inside-work-tree) -ne "true") {
-    throw "Run Foundry from a non-bare Git worktree."
-}
-$origin = Get-Origin
-$jwt = New-AppJwt
-$app = Invoke-GitHub "app" $jwt
-$installation = Invoke-GitHub "repos/$origin/installation" $jwt
-if ($app.slug -cne "dotfoundry" -or !$app.id -or $installation.app_id -ne $app.id -or
-    !$installation.id -or $installation.account.login -ne $origin.Split("/")[0] -or $installation.suspended_at) {
-    throw "Verify the dotFoundry App and enable its installation for the caller's repository."
-}
-$metadata = New-RepositoryAccess @{}
-$repo = Invoke-GitHub "repos/$origin" $metadata.token
-if ($repo.id -ne $metadata.repositories[0].id -or $repo.full_name -ne $origin -or !$repo.default_branch) {
-    throw "Repository identity changed. Check origin and the App installation."
-}
-$login = "dotfoundry[bot]"
-$bot = Invoke-GitHub "users/dotfoundry%5Bbot%5D" $metadata.token
-if ($bot.type -ne "Bot" -or $bot.login -cne $login -or $bot.id -le 0) {
-    throw "Cannot verify the dotFoundry bot account. Check the App registration."
-}
-$email = "$($bot.id)+$login@users.noreply.github.com"
-$identity = "$login <$email>"
-if ($installation.permissions.contents -ne "write" -or $installation.permissions.pull_requests -ne "write") {
-    throw "Grant dotFoundry Contents and Pull requests write permissions for this repository."
-}
-switch ($Action) {
-    "Check" { "Verified $identity for $origin ($($repo.id))" }
-    "Commit" { New-BotCommit }
-    "DeleteBranch" { Publish-Branch }
-    "PullRequest" { Invoke-PullRequest }
-    "Push" { Publish-Branch }
-}
+if ($Action -eq "Gh") { exit $ghExit }

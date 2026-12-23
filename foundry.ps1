@@ -20,6 +20,11 @@ try {
 }
 
 $helperLiteral = "'" + $helper.Replace("'", "''") + "'"
+$resolveQuery = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{isResolved}}}'
+$settingQuery = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){autoMergeAllowed}}'
+$threadsQuery = 'query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,' +
+    'name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{id isResolved ' +
+    'isOutdated comments(first:1){nodes{databaseId path}}}pageInfo{hasNextPage endCursor}}}}}'
 $prompt = @(
     "Use the installed fix-issue skill in the caller's checkout."
     "Select an eligible issue if none is specified."
@@ -69,10 +74,37 @@ or change shared settings. Stop on failure and explain the remedy. Keep the skil
 Commit -MessageFile <absolute-path> verifies dotfoundry[bot] author and committer before and after each commit.
 Push -Branch <branch> -Head <verified-sha> (add -ExpectedTip <previous-remote-sha> only for an existing branch).
 DeleteBranch -Branch <branch> -Head <confirmed-remote-sha> only at approved cleanup.
-PullRequest -Operation List -Issue <issue> or Create -Branch <branch> -Head <sha> -Base <base> -Title <title>
--BodyFile <absolute-path>. Otherwise supply -Number <pr> -Branch <branch> -Head <sha> and -Operation View, Checks,
-Feedback, DisableAuto, EnableAuto, Reply (-CommentId <id> -BodyFile <path>) or Resolve (-ThreadId <id>).
-Use View for monitor status. Do not enable auto-merge until all required gates are confirmed.
+Gh -GhArguments '<JSON array of strings>' runs one allowlisted gh command as dotfoundry[bot] for the active origin
+and returns gh's output and exit code, e.g. -GhArguments '["pr","view","25","--json","state,url"]'. Add
+-Head <expected-head-sha> for pr create, replies, thread resolution and enabling auto-merge. Valid parameters:
+-Action, -Branch, -ExpectedTip, -GhArguments, -Head, -MessageFile, -Worktree; PowerShell parameter errors exit 1
+before gh runs. Exit 64 with a foundry: message is a helper refusal, not a gh result. Never pass --repo or -R.
+<origin> is the owner/repo from Check; <owner> and <repo> are its parts. Allowed gh arguments, in this order:
+pr list --state open --search "<issue> in:body" --json number,title,url,headRefName,headRefOid
+pr create --base <default-branch> --head <branch> --title <title> --body-file <absolute-path>
+pr view <pr> --json <distinct subset of autoMergeRequest,baseRefName,headRefName,headRefOid,mergeCommit,mergedAt,
+reviewDecision,state,statusCheckRollup,url>
+pr checks <pr> --watch --interval 30
+run list --commit <sha> --json attempt,conclusion,databaseId,event,headBranch,headSha,name,status,url,workflowName
+run list --branch <default-branch> --limit 5 --json <the same run fields>
+run view <run-id> --log-failed
+api --paginate --slurp repos/<origin>/issues/<pr>/comments, and the same for pulls/<pr>/comments and pulls/<pr>/reviews
+api --paginate repos/<origin>/rules/branches/<default-branch>
+api repos/<origin>/branches/<default-branch>
+api --method POST repos/<origin>/pulls/<pr>/comments/<comment-id>/replies -F body=@<absolute-path>
+pr merge <pr> --disable-auto
+pr merge <pr> --auto --squash --match-head-commit <head-sha>
+Review threads: api graphql --paginate --slurp -f query=<threads> -f owner=<owner> -f name=<repo> -F number=<pr>
+Resolve a thread: api graphql -f query=<resolve> -f threadId=<thread-id>
+Auto-merge setting: api graphql -f query=<setting> -f owner=<owner> -f name=<repo>
+Each query=<name> argument is query= followed by this exact text:
+threads: $threadsQuery
+resolve: $resolveQuery
+setting: $settingQuery
+Read workflow trigger files locally from .github/workflows in the worktree and origin/<default-branch>.
+Classic branch protection is unreadable, so keep auto-merge off unless the setting query returns
+autoMergeAllowed true and rulesets prove required human approval and conversation resolution.
+Use pr view for monitor status.
 "@
 
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"

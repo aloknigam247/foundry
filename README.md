@@ -2,14 +2,14 @@
 
 ## Issue-to-PR launcher
 
-Requires PowerShell 7.2+, Windows Terminal, Git for Windows, GitHub CLI (`gh`) and Copilot CLI with `fix-issue`.
+Requires PowerShell 7.3+, Windows Terminal, Git for Windows, GitHub CLI (`gh`) and Copilot CLI with `fix-issue`.
 Keep your normal Copilot sign-in and configure Fusion Max in the caller's effective settings. Foundry uses
 `--model auto`. Use a trusted checkout with a single matching GitHub.com HTTPS `origin` for fetch and push.
 
 ### One-time setup
 
-Install dotFoundry on each target repository. Grant Contents and Pull requests read/write and Checks, Commit
-statuses and Issues read. Keep the App PEM private to your Windows account, outside Git. Set `XDG_CONFIG_HOME`
+Install dotFoundry on each target repository. Grant Contents and Pull requests read/write and Actions, Checks,
+Commit statuses and Issues read. Keep the App PEM private to your Windows account, outside Git. Set `XDG_CONFIG_HOME`
 to an absolute directory outside Git and create `foundry\config.json` under it:
 
 ```json
@@ -35,8 +35,10 @@ Terminal. It prints the Copilot session ID after dispatch, not after the issue w
 Approve the plan and fix directly in the session and review the PR on GitHub.
 
 The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`. It verifies `dotfoundry[bot]`
-for commits and obtains fresh repository-scoped App access for publication. This routes Foundry operations, not
-arbitrary commands in your account. Never dot-source the helper or substitute personal authentication.
+for commits and obtains fresh repository-scoped App access for publication. Its `Gh` action is a bounded `gh`
+adapter: it runs only allowlisted commands for the active `origin`, not arbitrary commands in your account, and
+returns their output and exit code. Helper refusals exit 64 with a `foundry:` message. Never dot-source the helper
+or substitute personal authentication.
 
 ### Recovery
 
