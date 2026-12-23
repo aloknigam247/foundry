@@ -1,11 +1,33 @@
 $ErrorActionPreference = "Stop"
 
+$callerDirectory = (Get-Location).Path
+$helper = Join-Path $PSScriptRoot "foundry_app.ps1"
+$sessionId = [guid]::NewGuid().ToString()
 $statusDirectory = Join-Path $PSScriptRoot "tmp"
 $statusPath = Join-Path $statusDirectory "foundry_status.txt"
 $statusLiteral = "'" + $statusPath.Replace("'", "''") + "'"
 
+[void][IO.Directory]::CreateDirectory($statusDirectory)
+Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
+try {
+    $check = @(& pwsh -NoProfile -NonInteractive -File $helper $callerDirectory)
+    $checkExitCode = $LASTEXITCODE
+    $botEmail = @($check -cmatch '^email: \S+@\S+$')
+    $botName = @($check -cmatch '^name: \S+$')
+    if ($checkExitCode -ne 0 -or $botEmail.Count -ne 1 -or $botName.Count -ne 1) {
+        throw "Check the dotFoundry setup and the caller's origin."
+    }
+    $botEmail = $botEmail[0].Substring(7)
+    $botName = $botName[0].Substring(6)
+} catch {
+    Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: dotFoundry preflight failed"
+    throw
+}
+
+$helperLiteral = "'" + $helper.Replace("'", "''") + "'"
 $prompt = @(
-    "Use the installed fix-issue skill in this Foundry checkout. Select an eligible issue if none is specified."
+    "Use the installed fix-issue skill in the caller's checkout."
+    "Select an eligible issue if none is specified."
     "For this standalone run, ask me directly with ask_user to approve the plan before editing and the fix before"
     "opening a PR; do not route these gates through a coordinator. Follow the skill's remaining workflow."
 ) -join " "
@@ -39,10 +61,29 @@ Resume only after the retried report succeeds. On stop, cancel this run's active
 Copy this reporting command with its absolute path, line format, stage timings and failure rule into the merge-monitor
 prompt. Routine ticks preserve the current stage; report only actual transitions. Before reusing a monitor verify
 the same path and reporting rules; if incompatible or unverifiable, pause and ask_user without creating a duplicate.
-"@
 
-$callerDirectory = (Get-Location).Path
-$sessionId = [guid]::NewGuid().ToString()
+In session $sessionId, set `$wt to the absolute path of the active worktree for each operation, including on resume.
+Use its current origin. Treat paths as literal data. Run this check on resume or when switching worktrees:
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt
+Use name $botName and email $botEmail as the bot identity for the skill's commit identity rules on every commit,
+including review fixes from the merge monitor.
+Copy these helper instructions, the active-worktree rule and the bot identity into the merge monitor. Before reuse
+match session, helper, PR and reporting rules; pause with ask_user on any mismatch or uncertainty without creating
+another monitor.
+
+Run every push, PR, CI and review operation and remote branch deletion ONLY through this helper, which runs gh and
+git push as $botName in `$wt and returns the command's output and exit code:
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt gh <arguments>
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt git push <arguments>
+These forms replace the skill's git -C `$wt push; put no -C or -c before push. Exit 64 with a foundry: message is a
+helper refusal, not a gh or git result. If Git reports a disallowed transport, push to the HTTPS origin through the
+helper and never retry outside it. Never use direct or personal fallback for these operations, read secrets or
+change shared settings. Stop on failure and explain the remedy. Keep the skill's approval and GitHub gates.
+Issue reads and writes, including triage follow-ups and the post-merge issue and parent closes, stay on the skill's
+normal gh path.
+Classic branch protection is unreadable, so keep auto-merge off unless the repository's auto-merge setting is true
+and the branch rulesets prove required human approval and conversation resolution.
+"@
 
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
@@ -53,8 +94,6 @@ $childCommand = "`$directory = $directoryLiteral; " +
     "& copilot -C `$directory --session-id `$sessionId --model auto --interactive `$prompt"
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
 
-[void][IO.Directory]::CreateDirectory($statusDirectory)
-Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
 try {
     wt.exe -w new pwsh -NoProfile -NoExit -EncodedCommand $encodedCommand | Out-Host
     $dispatchExitCode = $LASTEXITCODE
