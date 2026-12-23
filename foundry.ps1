@@ -10,21 +10,21 @@ $statusLiteral = "'" + $statusPath.Replace("'", "''") + "'"
 [void][IO.Directory]::CreateDirectory($statusDirectory)
 Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
 try {
-    & pwsh -NoProfile -NonInteractive -File $helper -Action Check -Worktree $callerDirectory | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    $check = @(& pwsh -NoProfile -NonInteractive -File $helper $callerDirectory)
+    $checkExitCode = $LASTEXITCODE
+    $botEmail = @($check -cmatch '^email: \S+@\S+$')
+    $botName = @($check -cmatch '^name: \S+$')
+    if ($checkExitCode -ne 0 -or $botEmail.Count -ne 1 -or $botName.Count -ne 1) {
         throw "Check the dotFoundry setup and the caller's origin."
     }
+    $botEmail = $botEmail[0].Substring(7)
+    $botName = $botName[0].Substring(6)
 } catch {
     Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: dotFoundry preflight failed"
     throw
 }
 
 $helperLiteral = "'" + $helper.Replace("'", "''") + "'"
-$resolveQuery = 'mutation($threadId:ID!){resolveReviewThread(input:{threadId:$threadId}){thread{isResolved}}}'
-$settingQuery = 'query($owner:String!,$name:String!){repository(owner:$owner,name:$name){autoMergeAllowed}}'
-$threadsQuery = 'query($owner:String!,$name:String!,$number:Int!,$endCursor:String){repository(owner:$owner,' +
-    'name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$endCursor){nodes{id isResolved ' +
-    'isOutdated comments(first:1){nodes{databaseId path}}}pageInfo{hasNextPage endCursor}}}}}'
 $prompt = @(
     "Use the installed fix-issue skill in the caller's checkout."
     "Select an eligible issue if none is specified."
@@ -64,47 +64,25 @@ the same path and reporting rules; if incompatible or unverifiable, pause and as
 
 In session $sessionId, set `$wt to the absolute path of the active worktree for each operation, including on resume.
 Use its current origin. Treat paths as literal data. Run this check on resume or when switching worktrees:
-pwsh -NoProfile -NonInteractive -File $helperLiteral -Worktree `$wt -Action Check
-Copy these helper instructions into the merge monitor. Before reuse match session, helper, PR and reporting rules;
-pause with ask_user on any mismatch or uncertainty without creating another monitor.
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt
+Use name $botName and email $botEmail as the bot identity for the skill's commit identity rules on every commit,
+including review fixes from the merge monitor.
+Copy these helper instructions, the active-worktree rule and the bot identity into the merge monitor. Before reuse
+match session, helper, PR and reporting rules; pause with ask_user on any mismatch or uncertainty without creating
+another monitor.
 
-Override the skill's direct commands: ONLY use this helper, replacing Check with the actions below, for every
-commit, push, PR operation, CI/review fix and remote branch deletion. Never use personal fallback, read secrets,
-or change shared settings. Stop on failure and explain the remedy. Keep the skill's approval and GitHub gates.
-Commit -MessageFile <absolute-path> verifies dotfoundry[bot] author and committer before and after each commit.
-Push -Branch <branch> -Head <verified-sha> (add -ExpectedTip <previous-remote-sha> only for an existing branch).
-DeleteBranch -Branch <branch> -Head <confirmed-remote-sha> only at approved cleanup.
-Gh -GhArguments '<JSON array of strings>' runs one allowlisted gh command as dotfoundry[bot] for the active origin
-and returns gh's output and exit code, e.g. -GhArguments '["pr","view","25","--json","state,url"]'. Add
--Head <expected-head-sha> for pr create, replies, thread resolution and enabling auto-merge. Valid parameters:
--Action, -Branch, -ExpectedTip, -GhArguments, -Head, -MessageFile, -Worktree; PowerShell parameter errors exit 1
-before gh runs. Exit 64 with a foundry: message is a helper refusal, not a gh result. Never pass --repo or -R.
-<origin> is the owner/repo from Check; <owner> and <repo> are its parts. Allowed gh arguments, in this order:
-pr list --state open --search "<issue> in:body" --json number,title,url,headRefName,headRefOid
-pr create --base <default-branch> --head <branch> --title <title> --body-file <absolute-path>
-pr view <pr> --json <distinct subset of autoMergeRequest,baseRefName,headRefName,headRefOid,mergeCommit,mergedAt,
-reviewDecision,state,statusCheckRollup,url>
-pr checks <pr> --watch --interval 30
-run list --commit <sha> --json attempt,conclusion,databaseId,event,headBranch,headSha,name,status,url,workflowName
-run list --branch <default-branch> --limit 5 --json <the same run fields>
-run view <run-id> --log-failed
-api --paginate --slurp repos/<origin>/issues/<pr>/comments, and the same for pulls/<pr>/comments and pulls/<pr>/reviews
-api --paginate repos/<origin>/rules/branches/<default-branch>
-api repos/<origin>/branches/<default-branch>
-api --method POST repos/<origin>/pulls/<pr>/comments/<comment-id>/replies -F body=@<absolute-path>
-pr merge <pr> --disable-auto
-pr merge <pr> --auto --squash --match-head-commit <head-sha>
-Review threads: api graphql --paginate --slurp -f query=<threads> -f owner=<owner> -f name=<repo> -F number=<pr>
-Resolve a thread: api graphql -f query=<resolve> -f threadId=<thread-id>
-Auto-merge setting: api graphql -f query=<setting> -f owner=<owner> -f name=<repo>
-Each query=<name> argument is query= followed by this exact text:
-threads: $threadsQuery
-resolve: $resolveQuery
-setting: $settingQuery
-Read workflow trigger files locally from .github/workflows in the worktree and origin/<default-branch>.
-Classic branch protection is unreadable, so keep auto-merge off unless the setting query returns
-autoMergeAllowed true and rulesets prove required human approval and conversation resolution.
-Use pr view for monitor status.
+Run every push, PR, CI and review operation and remote branch deletion ONLY through this helper, which runs gh and
+git push as $botName in `$wt and returns the command's output and exit code:
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt gh <arguments>
+pwsh -NoProfile -NonInteractive -File $helperLiteral `$wt git push <arguments>
+These forms replace the skill's git -C `$wt push; put no -C or -c before push. Exit 64 with a foundry: message is a
+helper refusal, not a gh or git result. If Git reports a disallowed transport, push to the HTTPS origin through the
+helper and never retry outside it. Never use direct or personal fallback for these operations, read secrets or
+change shared settings. Stop on failure and explain the remedy. Keep the skill's approval and GitHub gates.
+Issue reads and writes, including triage follow-ups and the post-merge issue and parent closes, stay on the skill's
+normal gh path.
+Classic branch protection is unreadable, so keep auto-merge off unless the repository's auto-merge setting is true
+and the branch rulesets prove required human approval and conversation resolution.
 "@
 
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"

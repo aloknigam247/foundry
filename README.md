@@ -34,11 +34,11 @@ Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, 
 Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
 Approve the plan and fix directly in the session and review the PR on GitHub.
 
-The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`. It verifies `dotfoundry[bot]`
-for commits and obtains fresh repository-scoped App access for publication. Its `Gh` action is a bounded `gh`
-adapter: it runs only allowlisted commands for the active `origin`, not arbitrary commands in your account, and
-returns their output and exit code. Helper refusals exit 64 with a `foundry:` message. Never dot-source the helper
-or substitute personal authentication.
+The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`, with the active worktree as its
+first argument. The helper runs `gh` and `git push` commands as dotFoundry for that worktree's `origin`, with fresh
+repository-scoped App access, and returns their output and exit code. The worker uses it for push, PR, CI and review
+commands. It refuses `gh auth` and every other command; refusals exit 64 with a `foundry:` message. Never dot-source
+the helper or substitute personal authentication.
 
 ### Recovery
 
@@ -47,12 +47,11 @@ current `origin`. Switching worktrees or changing `origin` can redirect the next
 To check the destination and bot identity from that worktree:
 
 ```ps1
-pwsh -NoProfile -File "D:\foundry\foundry_app.ps1" -Worktree $PWD.Path -Action Check
+pwsh -NoProfile -File "D:\foundry\foundry_app.ps1" $PWD.Path
 ```
 
-Remove conflicting `GH_HOST` or `GH_REPO` overrides and use full Git history. For access failures check the JSON,
-PEM, system clock, installation selection and approved permissions. After an interrupted write, verify the remote
-state before retrying.
+Remove conflicting `GH_HOST` or `GH_REPO` overrides. For access failures check the JSON, PEM, system clock,
+installation selection and approved permissions. After an interrupted write, verify the remote state before retrying.
 
 Confirm attribution independently: on GitHub check both commit identities and the PR author. In repository
 activity match the push actor to the exact branch and commit SHA, not just the commit author.
