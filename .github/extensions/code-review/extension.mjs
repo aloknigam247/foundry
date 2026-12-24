@@ -72,9 +72,10 @@ const SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
 
 const FINDINGS_SCHEMA = {
   type: "object",
-  required: ["findings"],
+  required: ["complete", "findings"],
   additionalProperties: false,
   properties: {
+    complete: { type: "boolean" },
     findings: {
       type: "array",
       items: {
@@ -124,6 +125,7 @@ merged PR using Copilot CLI workers: a PowerShell launcher, a GitHub App helper,
   source evidence. No speculation.
 - ${GUIDES}
 - Prefer fewer certain findings. Return an empty list when there are none.
+- Set complete to false if you could not read the diff or any file you needed to review your lens.
 - Severity: high = likely defect or lasting maintenance burden; medium = should fix before merge; low = optional.`;
 
 function git(cwd, ...args) {
@@ -244,7 +246,7 @@ async function reviewLens(ctx, key, scope) {
       label: `review:${key}:${agent}`,
       schema: FINDINGS_SCHEMA,
     });
-    if (result) {
+    if (result?.complete) {
       return result;
     }
     ctx.log(`Review lens ${key} failed with ${agent}`);
