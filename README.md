@@ -37,6 +37,11 @@ Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, 
 Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
 Approve the plan and fix directly in the session and review the PR on GitHub.
 
+Each launch first fast-forwards the Foundry checkout's default branch from that checkout's `origin`, which is part
+of the trusted installation, and then runs the updated launcher. Unrelated local edits stay. If the fetch fails, the
+checkout is on another branch, or Git refuses the update, the launch stops with the reason and how to fix it. After
+an update to `dashboard.js`, restart any dashboard you started by hand.
+
 The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`, with the active worktree as its
 first argument. The helper runs `gh` and `git push` commands as dotFoundry for that worktree's `origin`, with fresh
 repository-scoped App access, and returns their output and exit code. The worker uses it for push, PR, CI and review

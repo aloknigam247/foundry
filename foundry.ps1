@@ -9,6 +9,62 @@ $statusLiteral = "'" + $statusPath.Replace("'", "''") + "'"
 
 [void][IO.Directory]::CreateDirectory($statusDirectory)
 Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
+
+$updated = $false
+$fetchRemedy = "Cannot get Foundry updates from origin. Check the network and the origin of $PSScriptRoot, " +
+    "then launch again."
+try {
+    $before = git -C $PSScriptRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot read the Foundry checkout at $PSScriptRoot." }
+    git -C $PSScriptRoot fetch --quiet origin HEAD
+    if ($LASTEXITCODE -ne 0) { throw $fetchRemedy }
+    $tip = git -C $PSScriptRoot rev-parse FETCH_HEAD
+    if ($LASTEXITCODE -ne 0) { throw $fetchRemedy }
+
+    git -C $PSScriptRoot merge-base --is-ancestor $tip HEAD
+    $containsExitCode = $LASTEXITCODE
+    if ($containsExitCode -gt 1) { throw "Cannot compare the Foundry checkout with origin." }
+    if ($containsExitCode -eq 1) {
+        $symref = @(git -C $PSScriptRoot ls-remote --symref origin HEAD)
+        $symrefExitCode = $LASTEXITCODE
+        $defaultRef = @($symref -cmatch "^ref: refs/heads/\S+\tHEAD$")
+        if ($symrefExitCode -ne 0 -or $defaultRef.Count -ne 1) { throw $fetchRemedy }
+        $defaultBranch = $defaultRef[0].Substring(16).Split("`t")[0]
+
+        # A fast-forward would also succeed on another branch or a detached HEAD.
+        $branch = git -C $PSScriptRoot symbolic-ref --short -q HEAD
+        if ($branch -cne $defaultBranch) {
+            throw "Foundry has updates on $defaultBranch, but $PSScriptRoot is not on that branch. " +
+                "Run: git -C `"$PSScriptRoot`" switch $defaultBranch, then launch again."
+        }
+
+        # --no-autostash overrides merge.autostash, which would otherwise stash local edits.
+        git -C $PSScriptRoot merge --quiet --ff-only --no-overwrite-ignore --no-autostash $tip
+        if ($LASTEXITCODE -ne 0) {
+            throw "Git refused to update Foundry for the reason above. Commit, move or discard the files it " +
+                "names, or reconcile local commits with origin/$defaultBranch, then launch again."
+        }
+        $updated = $true
+    }
+} catch {
+    try {
+        Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: Foundry update failed"
+    } catch {
+        Write-Warning "Cannot report update failure: $_"
+    }
+    throw
+}
+
+if ($updated) {
+    git -C $PSScriptRoot diff --quiet $before $tip -- dashboard.js
+    if ($LASTEXITCODE -eq 1) {
+        # Keep stdout for the session ID.
+        [Console]::Error.WriteLine("WARNING: Foundry updated dashboard.js. Restart any dashboard you started by hand.")
+    }
+    & pwsh -NoProfile -File $PSCommandPath
+    exit $LASTEXITCODE
+}
+
 try {
     $check = @(& pwsh -NoProfile -NonInteractive -File $helper $callerDirectory)
     $checkExitCode = $LASTEXITCODE
