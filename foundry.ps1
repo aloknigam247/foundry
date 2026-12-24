@@ -110,6 +110,7 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
     }
 
     $dashboard = $null
+    $dashboardUrl = "http://127.0.0.1:4317/"
     try {
         try {
             $node = Get-Command node.exe -CommandType Application -ErrorAction Stop
@@ -123,10 +124,19 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
             $ready = $dashboard.StandardOutput.ReadLineAsync()
             if (!$ready.Wait(5000)) { throw "Timed out waiting for the listening URL." }
             if (!$ready.Result) { throw "Node exited before listening. Check the dashboard error above." }
+            if ($ready.Result -cne $dashboardUrl) { throw "Unexpected dashboard URL." }
         } catch {
             Write-Warning "Cannot start the Foundry dashboard: $_"
             Stop-Dashboard $dashboard
             $dashboard = $null
+        }
+
+        if ($dashboard) {
+            try {
+                Start-Process -FilePath $dashboardUrl -ErrorAction Stop
+            } catch {
+                Write-Warning "Cannot open the dashboard in your browser. Open $dashboardUrl manually. $_"
+            }
         }
 
         & copilot -C $directory --session-id $sessionId --model auto --interactive $prompt
