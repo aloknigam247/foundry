@@ -1,5 +1,16 @@
 # Foundry
 
+## Code review
+
+Complete the [code review](.github/agents/code-review.md) before reporting changes ready, opening a PR, or merging it.
+Run it from the current session on the worktree containing the change, passing the accepted plan's path when there is
+one. For an existing PR, review a clean checkout whose HEAD equals the PR's current head, against its merge base with
+the freshly fetched target branch.
+Stop and report if the review covered no changed files, covered the wrong diff, failed, was incomplete, or was
+unavailable. Fix accepted findings within scope; ask the user before skipping one or expanding scope.
+Rerun after any change to the diff, including review fixes. Proceed only when a complete review covers the final diff
+and every accepted finding is fixed or explicitly waived by the user.
+
 ## Product
 
 - **Purpose:** take a GitHub issue to a merged PR using Copilot CLI workers.
