@@ -217,7 +217,8 @@ explicit decisions. Judge the defect separately from its suggested fix. Give exa
   downvoted; accept or reject it.
 - reject: incorrect, speculative, duplicate, or unrelated, or a request to expand scope. Reject a finding that
   contradicts the user's explicit decision and cite that decision. For a duplicate, name the kept id.
-Give a one or two sentence reason with evidence. Read-only: never edit, stage, commit, push, build, or post.
+Give a one or two sentence reason with evidence. If you cannot read the source needed to verify a finding, give it no
+verdict. Read-only: never edit, stage, commit, push, build, or post.
 ${GUIDES}
 
 Findings:
