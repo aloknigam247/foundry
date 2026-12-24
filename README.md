@@ -24,6 +24,9 @@ Copilot, a command or a Git remote. Use the launcher and helper from a trusted F
 
 ### Launch
 
+Workers start with `--allow-all`. They can run any command and access any path or URL without asking, subject to
+enforced policies.
+
 From the target repository or one of its linked worktrees, using your Foundry checkout path:
 
 ```ps1
