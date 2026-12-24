@@ -293,7 +293,11 @@ const codeReview = defineWorkflow({
 
     ctx.phase("Report");
     const buckets = { accept: "accepted", downvote: "downvoted", reject: "rejected" };
-    const byId = new Map(verdicts.map((verdict) => [verdict.id, verdict]));
+    const byId = new Map();
+    for (const verdict of verdicts) {
+      // A finding with more than one verdict has no single decision, so it stays unreviewed.
+      byId.set(verdict.id, byId.has(verdict.id) ? undefined : verdict);
+    }
     const report = { accepted: [], downvoted: [], rejected: [], unreviewed: [] };
     for (const finding of findings) {
       const verdict = byId.get(finding.id);
