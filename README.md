@@ -58,10 +58,16 @@ activity match the push actor to the exact branch and commit SHA, not just the c
 
 ## Current status
 
-With Node.js installed, run this separately in the launcher checkout:
+With Node.js installed, Foundry starts the dashboard and opens it in your default browser. Reload to see the
+latest stage, such as `#4 plan-approval`. The server stops when Copilot exits, even if PowerShell stays open.
+
+If the dashboard cannot start, Foundry warns and still runs Copilot. If only the browser fails to open, visit
+http://127.0.0.1:4317/ manually.
+
+For a dashboard that stays available between sessions, run this in the launcher checkout:
 
 ```ps1
 node .\dashboard.js
 ```
 
-Open http://127.0.0.1:4317/ and reload to see the latest stage, such as `#4 plan-approval`.
+Open the printed URL yourself. Foundry neither opens nor stops an existing listener.

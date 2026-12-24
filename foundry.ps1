@@ -85,13 +85,66 @@ Classic branch protection is unreadable, so keep auto-merge off unless the repos
 and the branch rulesets prove required human approval and conversation resolution.
 "@
 
+$dashboardLiteral = "'" + (Join-Path $PSScriptRoot "dashboard.js").Replace("'", "''") + "'"
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
 $sessionLiteral = "'" + $sessionId + "'"
-$childCommand = "`$directory = $directoryLiteral; " +
+$childCommand = "`$dashboardPath = $dashboardLiteral; " +
+    "`$directory = $directoryLiteral; " +
     "`$sessionId = $sessionLiteral; " +
     "`$prompt = $promptLiteral; " +
-    "& copilot -C `$directory --session-id `$sessionId --model auto --interactive `$prompt"
+    @'
+& {
+    function Stop-Dashboard($process) {
+        if (!$process) { return }
+        try {
+            if (!$process.HasExited) {
+                $process.Kill()
+                $process.WaitForExit()
+            }
+        } catch {
+            Write-Warning "Cannot stop the Foundry dashboard: $_"
+        } finally {
+            $process.Dispose()
+        }
+    }
+
+    $dashboard = $null
+    $dashboardUrl = "http://127.0.0.1:4317/"
+    try {
+        try {
+            $node = Get-Command node.exe -CommandType Application -ErrorAction Stop
+            $start = [Diagnostics.ProcessStartInfo]::new($node.Source)
+            $start.ArgumentList.Add($dashboardPath)
+            $start.RedirectStandardOutput = $true
+            $start.UseShellExecute = $false
+            $dashboard = [Diagnostics.Process]::Start($start)
+
+            # The dashboard prints its URL only after the port is bound.
+            $ready = $dashboard.StandardOutput.ReadLineAsync()
+            if (!$ready.Wait(5000)) { throw "Timed out waiting for the listening URL." }
+            if (!$ready.Result) { throw "Node exited before listening. Check the dashboard error above." }
+            if ($ready.Result -cne $dashboardUrl) { throw "Unexpected dashboard URL." }
+        } catch {
+            Write-Warning "Cannot start the Foundry dashboard: $_"
+            Stop-Dashboard $dashboard
+            $dashboard = $null
+        }
+
+        if ($dashboard) {
+            try {
+                Start-Process -FilePath $dashboardUrl -ErrorAction Stop
+            } catch {
+                Write-Warning "Cannot open the dashboard in your browser. Open $dashboardUrl manually. $_"
+            }
+        }
+
+        & copilot -C $directory --session-id $sessionId --model auto --interactive $prompt
+    } finally {
+        Stop-Dashboard $dashboard
+    }
+}
+'@
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
 
 try {
