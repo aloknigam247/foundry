@@ -139,7 +139,7 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
             }
         }
 
-        & copilot -C $directory --session-id $sessionId --model auto --interactive $prompt
+        & copilot -C $directory --session-id $sessionId --model auto --allow-all --mode interactive --interactive $prompt
     } finally {
         Stop-Dashboard $dashboard
     }
