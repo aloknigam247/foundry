@@ -215,7 +215,8 @@ explicit decisions. Judge the defect separately from its suggested fix. Give exa
   needed, still accept it and put the smallest in-scope fix in "suggestion".
 - downvote: valid, but the severity is overstated. Set "severity" to the lower severity. A low finding cannot be
   downvoted; accept or reject it.
-- reject: incorrect, speculative, duplicate, or unrelated, or a request to expand scope. Reject a finding that
+- reject: incorrect, speculative, duplicate, or unrelated, a request to expand scope, or valid but not worth fixing:
+  low value, subjective, over-engineered, or for a case that does not happen in normal use. Reject a finding that
   contradicts the user's explicit decision and cite that decision. For a duplicate, name the kept id.
 Give a one or two sentence reason with evidence. If you cannot read the source needed to verify a finding, give it no
 verdict. Read-only: never edit, stage, commit, push, build, or post.
@@ -293,11 +294,8 @@ const codeReview = defineWorkflow({
 
     ctx.phase("Report");
     const buckets = { accept: "accepted", downvote: "downvoted", reject: "rejected" };
-    const byId = new Map();
-    for (const verdict of verdicts) {
-      // A finding with more than one verdict has no single decision, so it stays unreviewed.
-      byId.set(verdict.id, byId.has(verdict.id) ? undefined : verdict);
-    }
+    const byId = new Map(verdicts.map((verdict) => [verdict.id, verdict]));
+
     const report = { accepted: [], downvoted: [], rejected: [], unreviewed: [] };
     for (const finding of findings) {
       const verdict = byId.get(finding.id);
