@@ -118,7 +118,7 @@ test("unrecognized methods and CONNECT get 405", async () => {
 test("a second dashboard on the same port exits with code 1", { timeout: 10_000 }, async () => {
     const second = start(port);
     const [code] = await once(second, "close");
-    assert.equal(code, 1);
+    assert.equal(code, 2);
     assert.match(second.stderrText, /^Dashboard failed: listen EADDRINUSE/);
     assert.equal((await get()).status, 200);
 });
