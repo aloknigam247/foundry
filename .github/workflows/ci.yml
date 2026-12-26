@@ -22,7 +22,7 @@ jobs:
       - id: changes
         name: Find changed domains
         run: |
-          files=README.md
+          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
           printf '%s\n' "$files"
           shared='^(\.github/workflows/ci\.yml|\.gitignore|\.gitattributes)$'
           javascript=false
