@@ -1,0 +1,11 @@
+{
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15"
+  },
+  "name": "foundry-quality",
+  "private": true,
+  "scripts": {
+    "lint": "biome ci --error-on-warnings --assist-enabled=false .",
+    "test:dashboard": "node --test --test-isolation=none --experimental-test-coverage --test-coverage-include=\"**/dashboard.js\" --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./tests/coverage_summary.js --test-reporter-destination=stdout tests/dashboard.test.js"
+  }
+}

@@ -97,10 +97,10 @@ $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
 $sessionLiteral = "'" + $sessionId + "'"
 $childCommand = "`$dashboardPath = $dashboardLiteral; " +
-    "`$directory = $directoryLiteral; " +
-    "`$sessionId = $sessionLiteral; " +
-    "`$prompt = $promptLiteral; " +
-    @'
+"`$directory = $directoryLiteral; " +
+"`$sessionId = $sessionLiteral; " +
+"`$prompt = $promptLiteral; " +
+@'
 & {
     function Stop-Dashboard($process) {
         if (!$process) { return }
