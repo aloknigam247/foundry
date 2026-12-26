@@ -59,9 +59,7 @@ jobs:
           bun-version: "1.3.12"
 
       - name: Run dashboard tests
-        run: |
-          bun run test:dashboard
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: bun run test:dashboard
     timeout-minutes: 15
 
   javascript-lint:
@@ -74,14 +72,10 @@ jobs:
       - *setup-bun
 
       - name: Install locked dependencies
-        run: |
-          bun install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: bun install --frozen-lockfile
 
       - name: Check JavaScript formatting and lint
-        run: |
-          bun run lint
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: bun run lint
     timeout-minutes: 15
 
   launcher-tests:
@@ -93,9 +87,7 @@ jobs:
       - *checkout
 
       - name: Run launcher tests
-        run: |
-          pwsh -NoProfile -File tests/run_launcher_tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: pwsh -NoProfile -File tests/run_launcher_tests.ps1
     timeout-minutes: 15
 
   powershell-lint:
@@ -107,9 +99,7 @@ jobs:
       - *checkout
 
       - name: Check PowerShell formatting and lint
-        run: |
-          pwsh -NoProfile -File tests/lint_powershell.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: pwsh -NoProfile -File tests/lint_powershell.ps1
     timeout-minutes: 15
 
   pr-gate:
