@@ -65,7 +65,19 @@ activity match the push actor to the exact branch and commit SHA, not just the c
 ## Current status
 
 With Node.js installed, Foundry starts the dashboard and opens it in your default browser. Reload to see the
-current issue and stage, such as `#7 feat(launcher): manage the dashboard for each session | plan-approval`.
+current issue and stage, and every other open `aloknigam247/foundry` issue, oldest first:
+
+```text
+Current
+#9 feat(dashboard): show current work and open issues | plan-approval
+
+Backlog
+#10 feat(dashboard): group open issues by repository
+#13 feat(dashboard): accept status updates through a local API
+```
+
+Current shows `No active issue` before an issue is selected and after a run completes or stops. Backlog uses your own
+`gh` sign-in. If `gh` fails or takes over 10 seconds, Backlog shows the error instead of the list.
 The server stops when Copilot exits, even if PowerShell stays open.
 
 If the dashboard cannot start, Foundry warns and still runs Copilot. If only the browser fails to open, visit

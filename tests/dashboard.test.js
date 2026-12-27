@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { fork } = require("node:child_process");
 const { once } = require("node:events");
-const { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -10,14 +10,22 @@ const { after, before, test } = require("node:test");
 const children = [];
 const host = "127.0.0.1";
 const methodNotAllowed = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close\r\n\r\n";
+const open = "#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n";
 const dir = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
+const ghCalls = join(dir, "gh_calls.jsonl");
+const ghResult = join(dir, "gh.json");
 const statusFile = join(dir, "tmp", "foundry_status.txt");
 let port;
 
 function start(listenPort) {
     const child = fork(join(dir, "dashboard.js"), {
-        env: { ...process.env, FOUNDRY_TEST_PORT: String(listenPort) },
-        execArgv: ["--require", join(__dirname, "listen_preload.js")],
+        env: {
+            ...process.env,
+            FOUNDRY_TEST_GH: ghResult,
+            FOUNDRY_TEST_GH_CALLS: ghCalls,
+            FOUNDRY_TEST_PORT: String(listenPort),
+        },
+        execArgv: ["--require", join(__dirname, "listen_preload.js"), "--require", join(__dirname, "gh_preload.js")],
         stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     child.stderrText = "";
@@ -30,6 +38,10 @@ function start(listenPort) {
 
 function get(path = "/", method = "GET") {
     return fetch(`http://${host}:${port}${path}`, { method });
+}
+
+function gh(result) {
+    writeFileSync(ghResult, JSON.stringify(typeof result === "string" ? { stdout: result } : result));
 }
 
 function raw(request) {
@@ -52,6 +64,7 @@ async function expectStatus(code, body) {
 before(async () => {
     copyFileSync(join(__dirname, "..", "dashboard.js"), join(dir, "dashboard.js"));
     mkdirSync(join(dir, "tmp"));
+    gh(open);
     const child = start(0);
     [{ port }] = await Promise.race([
         once(child, "message"),
@@ -72,27 +85,118 @@ after(async () => {
 });
 
 test("status reloads from the status file", async () => {
+    gh("");
     writeFileSync(statusFile, "#7 Ünïcode ✓ | planning");
-    const response = await expectStatus(200, "#7 Ünïcode ✓ | planning");
+    const response = await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
     assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
     assert.equal(response.headers.get("cache-control"), "no-store");
 
     writeFileSync(statusFile, "");
-    await expectStatus(200, "#7 Ünïcode ✓ | planning");
+    await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
 
     rmSync(statusFile);
-    await expectStatus(200, "No Foundry launch yet");
+    await expectStatus(200, "Current\nNo active issue\n\nBacklog");
 
     writeFileSync(statusFile, "");
-    await expectStatus(200, "No Foundry launch yet");
+    await expectStatus(200, "Current\nNo active issue\n\nBacklog");
 
     rmSync(statusFile);
     mkdirSync(statusFile);
     await expectStatus(500, "Cannot read Foundry status: EISDIR");
 
     rmSync(statusFile, { recursive: true });
-    writeFileSync(statusFile, "x | done");
-    await expectStatus(200, "x | done");
+    writeFileSync(statusFile, "#7 Ünïcode ✓ | planning");
+    await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
+});
+
+test("current shows the active issue's latest stage and backlog the other open issues", async () => {
+    gh(open);
+    rmSync(ghCalls, { force: true });
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | selecting");
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | selecting\n\nBacklog\n#5 Five\n#8 Eight");
+
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
+
+    const call = {
+        args: [
+            "api",
+            "--paginate",
+            "--jq",
+            '.[] | select(.pull_request | not) | "#\\(.number) \\(.title)"',
+            "repos/aloknigam247/foundry/issues?state=open&sort=created&direction=asc&per_page=100",
+        ],
+        file: "gh",
+        options: { timeout: 10000 },
+    };
+    const calls = readFileSync(ghCalls, "utf8").trim().split("\n");
+    assert.deepEqual(
+        calls.map(line => JSON.parse(line)),
+        [call, call],
+    );
+});
+
+test("without an active issue every open issue is in the backlog", async () => {
+    gh(open);
+    const expected = "Current\nNo active issue\n\nBacklog\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight";
+    rmSync(statusFile, { force: true });
+    await expectStatus(200, expected);
+
+    for (const status of [
+        "launched",
+        "selecting",
+        "stopped: dotFoundry preflight failed",
+        "#7 Ünïcode | ✓ | completed",
+        "#7 Ünïcode | ✓ | stopped: plan | rejected",
+    ]) {
+        writeFileSync(statusFile, status);
+        await expectStatus(200, expected);
+    }
+});
+
+test("backlog drops only the active issue number and keeps gh's order", async () => {
+    gh("#1 One\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n#70 Seventy\n#120 Late\n");
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
+    await expectStatus(
+        200,
+        "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog\n#1 One\n#5 Five\n#8 Eight\n#70 Seventy\n#120 Late",
+    );
+});
+
+test("backlog shows a newly opened issue on the next reload", async () => {
+    gh("#7 Ünïcode | ✓\n");
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog");
+
+    gh("#7 Ünïcode | ✓\n#9 Nine\n");
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog\n#9 Nine");
+});
+
+test("a failed page shows an error instead of a partial backlog", async () => {
+    gh({ code: 1, stderr: "gh: Server Error (HTTP 502)\n", stdout: '#5 Five\n{"message":"Server Error"}' });
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
+    await expectStatus(
+        200,
+        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: gh: Server Error (HTTP 502)",
+    );
+
+    gh(open);
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
+});
+
+test("a missing or timed-out gh shows the Node error", async () => {
+    gh({ code: 1, message: "spawn gh ENOENT" });
+    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
+    await expectStatus(
+        200,
+        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: spawn gh ENOENT",
+    );
+
+    gh({ code: 1, message: "Command failed: gh api\n", stdout: "#5 Five\n" });
+    await expectStatus(
+        200,
+        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: Command failed: gh api",
+    );
 });
 
 test("HTTP methods and paths", async () => {
