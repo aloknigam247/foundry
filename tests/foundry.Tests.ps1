@@ -84,6 +84,15 @@ Describe "foundry.ps1" {
         $prompt | Should -Match ([regex]::Escape("approve the plan before editing and the fix before opening a PR"))
         $prompt | Should -Match ([regex]::Escape("In session $sessionId,"))
         $prompt | Should -Match ([regex]::Escape("Use name $script:botName and email $script:botEmail as the bot"))
+        $flatPrompt = $prompt -replace "\s+", " "
+        @(
+            "except the branch-location question and slow-build fallback replaced below."
+            "never offer or use in-place implementation."
+            "the first entry of git worktree list --porcelain."
+            "reuse the worktree under that .worktree that already has its branch checked out;"
+            "stop and explain without switching to in-place work."
+            "the dedicated-worktree rule"
+        ) | ForEach-Object { $flatPrompt | Should -Match ([regex]::Escape($_)) }
     }
 
     It "propagates a status write failure" {
