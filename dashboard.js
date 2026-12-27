@@ -1,11 +1,18 @@
+const { execFile } = require("node:child_process");
 const { readFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { join } = require("node:path");
 
 const host = "127.0.0.1";
-const missing = "No Foundry launch yet";
+const openIssues = [
+    "api",
+    "--paginate",
+    "--jq",
+    '.[] | select(.pull_request | not) | "#\\(.number) \\(.title)"',
+    "repos/aloknigam247/foundry/issues?state=open&sort=created&direction=asc&per_page=100",
+];
 const port = 4317;
-let lastStatus = missing;
+let lastStatus = "";
 const statusFile = join(__dirname, "tmp", "foundry_status.txt");
 
 function respond(request, response) {
@@ -24,9 +31,20 @@ function respond(request, response) {
         if (error.code !== "ENOENT") {
             return response.writeHead(500).end(`Cannot read Foundry status: ${error.code}`);
         }
-        lastStatus = missing;
+        lastStatus = "";
     }
-    response.end(lastStatus);
+
+    // A stop reason can itself contain " | ", so the stage is not simply the text after the last separator.
+    const finished = lastStatus.endsWith(" | completed") || lastStatus.includes(" | stopped: ");
+    const active = finished ? null : /^#(\d+) .* \| /.exec(lastStatus);
+    const current = active ? lastStatus : "No active issue";
+    execFile("gh", openIssues, { timeout: 10_000 }, (error, stdout, stderr) => {
+        // On a failed page gh has already printed earlier pages, so any stdout would be a partial list.
+        const backlog = error
+            ? [`Cannot load open issues: ${stderr.trim() || error.message.trim()}`]
+            : stdout.split("\n").filter(line => line && !(active && line.startsWith(`#${active[1]} `)));
+        response.end(["Current", current, "", "Backlog", ...backlog].join("\n"));
+    });
 }
 
 // CONNECT and unrecognized methods bypass Node's request handler.
