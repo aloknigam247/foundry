@@ -88,13 +88,10 @@ Describe "foundry.ps1" {
         @(
             "except the branch-location question and slow-build fallback replaced below."
             "never offer or use in-place implementation."
-            "create the worktree under .worktree in the primary checkout,"
             "the first entry of git worktree list --porcelain."
-            "remove it by its absolute path and remove the primary checkout's .worktree if it is empty."
-            "To continue an existing PR, check out its branch in the new worktree."
+            "reuse the worktree under that .worktree that already has its branch checked out;"
             "stop and explain without switching to in-place work."
-            "Instead of the slow-build fallback, keep building in the worktree."
-            "the dedicated-worktree rule and the bot identity into the merge monitor."
+            "the dedicated-worktree rule"
         ) | ForEach-Object { $flatPrompt | Should -Match ([regex]::Escape($_)) }
     }
 

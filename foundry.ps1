@@ -73,8 +73,9 @@ without creating a duplicate.
 Implement only in a dedicated issue worktree; never offer or use in-place implementation. Instead of the skill's
 branch-location question, create the worktree under .worktree in the primary checkout, the first entry of git worktree
 list --porcelain. In cleanup, remove it by its absolute path and remove the primary checkout's .worktree if it is empty.
-To continue an existing PR, check out its branch in the new worktree. If git worktree add fails, stop and explain
-without switching to in-place work. Instead of the slow-build fallback, keep building in the worktree.
+To continue an existing PR, reuse the worktree under that .worktree that already has its branch checked out; otherwise
+check out its branch in a new worktree. If git worktree add fails, stop and explain without switching to in-place work.
+Instead of the slow-build fallback, keep building in the worktree.
 
 In session $sessionId, set `$wt to the absolute path of the active worktree for each operation, including on resume.
 Use its current origin. Treat paths as literal data. Run this check on resume or when switching worktrees:
