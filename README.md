@@ -8,9 +8,9 @@ Keep your normal Copilot sign-in and configure Fusion Max in the caller's effect
 
 ### One-time setup
 
-Install dotFoundry on each target repository. Grant Contents and Pull requests read/write and Actions, Checks,
-Commit statuses and Issues read. Keep the App PEM private to your Windows account, outside Git. Set `XDG_CONFIG_HOME`
-to an absolute directory outside Git and create `foundry\config.json` under it:
+Install dotFoundry on each target repository. Grant Contents, Pull requests and Workflows read/write and Actions,
+Checks, Commit statuses and Issues read. Keep the App PEM private to your Windows account, outside Git. Set
+`XDG_CONFIG_HOME` to an absolute directory outside Git and create `foundry\config.json` under it:
 
 ```json
 {
@@ -75,3 +75,18 @@ node .\dashboard.js
 ```
 
 Open the printed URL yourself. Foundry neither opens nor stops an existing listener.
+
+## Checks
+
+Pull requests to `main` run these checks in GitHub Actions. Each check runs only when its files change, and `pr-gate`
+fails if any of them fails. To run them locally, install Bun 1.3.12, Node.js 24+, Pester 5 and PSScriptAnalyzer,
+then run `bun install` once in the Foundry checkout:
+
+```ps1
+pwsh -NoProfile -File tests/lint_powershell.ps1
+pwsh -NoProfile -File tests/run_launcher_tests.ps1
+bun run lint
+bun run test:dashboard
+```
+
+The checks use temporary files and ports. They need no App credentials, running dashboard, GitHub writes or AI calls.
