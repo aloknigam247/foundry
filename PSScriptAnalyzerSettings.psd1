@@ -32,5 +32,5 @@
             IgnoreAssignmentOperatorInsideHashTable = $true
         }
     }
-    Severity = @("Error", "Warning")
+    Severity = @("Error", "ParseError", "Warning")
 }
