@@ -37,6 +37,9 @@ Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, 
 Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
 Approve the plan and fix directly in the session and review the PR on GitHub.
 
+Each issue is implemented and built only in its own worktree under the primary checkout's `.worktree`, even when you
+launch from a linked worktree. The worker never works in place and stops if it cannot create the worktree.
+
 The worker uses a separate `pwsh -NoProfile -File` process for `foundry_app.ps1`, with the active worktree as its
 first argument. The helper runs `gh` and `git push` commands as dotFoundry for that worktree's `origin`, with fresh
 repository-scoped App access, and returns their output and exit code. The worker uses it for push, PR, CI and review
