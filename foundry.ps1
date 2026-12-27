@@ -114,7 +114,7 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
         if (!$process) { return }
         try {
             if (!$process.HasExited) {
-                $process.Kill()
+                $process.Kill($true)
                 $process.WaitForExit()
             }
         } catch {
