@@ -37,12 +37,13 @@ function respond(request, response) {
     // A stop reason can itself contain " | ", so the stage is not simply the text after the last separator.
     const finished = lastStatus.endsWith(" | completed") || lastStatus.includes(" | stopped: ");
     const active = finished ? null : /^#(\d+) .* \| /.exec(lastStatus);
+    const current = active ? lastStatus : "No active issue";
     execFile("gh", openIssues, { timeout: 10_000 }, (error, stdout, stderr) => {
         // On a failed page gh has already printed earlier pages, so any stdout would be a partial list.
         const backlog = error
             ? [`Cannot load open issues: ${stderr.trim() || error.message.trim()}`]
             : stdout.split("\n").filter(line => line && !(active && line.startsWith(`#${active[1]} `)));
-        response.end(["Current", active ? lastStatus : "No active issue", "", "Backlog", ...backlog].join("\n"));
+        response.end(["Current", current, "", "Backlog", ...backlog].join("\n"));
     });
 }
 
