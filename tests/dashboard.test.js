@@ -14,9 +14,6 @@ const dir = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
 const statusFile = join(dir, "tmp", "foundry_status.txt");
 let port;
 
-// Coverage reads the copied source after the after() hooks, so remove it only at exit.
-process.on("exit", () => rmSync(dir, { force: true, recursive: true }));
-
 function start(listenPort) {
     const child = fork(join(dir, "dashboard.js"), {
         env: { ...process.env, FOUNDRY_TEST_PORT: String(listenPort) },
@@ -67,10 +64,11 @@ after(async () => {
     await Promise.all(
         running.map(child => {
             const closed = once(child, "close");
-            child.send("exit");
+            child.kill();
             return closed;
         }),
     );
+    rmSync(dir, { force: true, recursive: true });
 });
 
 test("status reloads from the status file", async () => {
