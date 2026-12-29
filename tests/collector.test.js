@@ -1,6 +1,15 @@
 const { Database } = require("bun:sqlite");
 const { afterEach, beforeEach, expect, test } = require("bun:test");
-const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const {
+    cpSync,
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
@@ -283,16 +292,16 @@ test("runs the collector through the plugin's hook commands", async () => {
     expect(messages().map(message => message.text)).toEqual(["accept", "Made-up chat"]);
 });
 
-test("writes nothing without an absolute config folder", async () => {
+test("writes nothing without a fully qualified config folder", async () => {
     writePlan(7, "s1");
-    for (const configHome of [null, "relative"]) {
+    mkdirSync(join(root, "relative", "foundry"), { recursive: true });
+    // Without its drive letter the real config folder is drive-root-relative but still resolves on the same drive.
+    for (const configHome of [null, "relative", config.slice(2)]) {
         await run(answer("s1", 1000, "accept"), configHome);
     }
 
-    for (const folder of [root, join(root, "relative"), plugin]) {
-        expect(existsSync(join(folder, "foundry"))).toBe(false);
-        expect(existsSync(join(folder, "quality.db"))).toBe(false);
-    }
-    expect(existsSync(database)).toBe(false);
-    expect(existsSync(logFile)).toBe(false);
+    expect(readdirSync(join(root, "relative", "foundry"))).toEqual([]);
+    expect(readdirSync(join(config, "foundry"))).toEqual([]);
+    expect(existsSync(join(plugin, "foundry"))).toBe(false);
+    expect(existsSync(join(plugin, "quality.db"))).toBe(false);
 });

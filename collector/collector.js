@@ -1,6 +1,6 @@
 const { Database } = require("bun:sqlite");
 const { appendFileSync, existsSync, readdirSync, readFileSync } = require("node:fs");
-const { isAbsolute, join } = require("node:path");
+const { join } = require("node:path");
 
 const configHome = process.env.XDG_CONFIG_HOME;
 
@@ -88,7 +88,8 @@ function save(event, plans, file) {
     }
 }
 
-if (configHome && isAbsolute(configHome)) {
+// Match foundry_app.ps1: only a fully qualified path, since a relative one would put private text near the plugin.
+if (/^([a-z]:[\\/]|\\\\)/i.test(configHome ?? "")) {
     const directory = join(configHome, "foundry");
     const logFile = join(directory, "quality.log");
     const log = text => {

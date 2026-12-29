@@ -49,10 +49,10 @@ the helper or substitute personal authentication.
 ### Plans and answers
 
 Workers load the `collector` plugin from your Foundry checkout with `--plugin-dir`. After each `ask_user` answer and
-chat message, it saves the session's `fix-issue` plan from the checkout's `tmp` folder when its text changed, and what
-you wrote, to `quality.db` next to `config.json`. Once a session has a saved plan, every message is kept, even after
-the plan file is deleted. Copilot's own notification prompts are skipped. Errors go to `quality.log` in the same folder
-and never interrupt the session. `quality.db` holds private repository text, so keep it out of Git.
+chat message, it saves the session's `fix-issue` plan from the checkout's git-ignored `tmp` folder when its text
+changed, and what you wrote, to `quality.db` next to `config.json`. Once a session has a saved plan, every message is
+kept, even after the plan file is deleted. Copilot's own notification prompts are skipped. Errors go to `quality.log`
+in the same folder and never interrupt the session. `quality.db` holds private repository text, so keep it out of Git.
 
 ### Recovery
 
