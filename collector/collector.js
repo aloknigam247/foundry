@@ -22,6 +22,9 @@ function readPlans(session, log) {
                 continue;
             }
             const [, title, issue] = /^(.*) #(\d+)$/.exec(plan.issue);
+            if (typeof plan.repo !== "string") {
+                throw new Error("The plan has no repo.");
+            }
             plans.push({ issue: Number(issue), repo: plan.repo, text, title });
         } catch (error) {
             log(`${name}: ${error.stack}`);
@@ -89,7 +92,7 @@ function save(event, plans, file) {
 }
 
 // Match foundry_app.ps1: only a fully qualified path, since a relative one would put private text near the plugin.
-if (/^([a-z]:[\\/]|\\\\)/i.test(configHome ?? "")) {
+if (/^([a-z]:[\\/]|[\\/][\\/?])/i.test(configHome ?? "")) {
     const directory = join(configHome, "foundry");
     const logFile = join(directory, "quality.log");
     const log = text => {

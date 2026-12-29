@@ -69,7 +69,7 @@ function start(event, configHome = config) {
         cwd: root,
         env,
         stderr: "pipe",
-        stdin: new Response(JSON.stringify(event)),
+        stdin: new Response(typeof event === "string" ? event : JSON.stringify(event)),
         stdout: "pipe",
     });
 }
@@ -123,6 +123,14 @@ test("saves each changed plan with the answers", async () => {
     await run(answer("s1", 3000, "ok"));
     expect(versions()).toHaveLength(2);
     expect(messages()).toHaveLength(3);
+
+    writePlan(7, "s1");
+    await run(answer("s1", 4000, "undo the change"));
+    expect(versions().map(version => [version.time, version.text])).toEqual([
+        [1000, first],
+        [2000, second],
+        [4000, first],
+    ]);
     expect(existsSync(logFile)).toBe(false);
 });
 
@@ -222,14 +230,25 @@ test("keeps one run for an issue across sessions", async () => {
     ]);
 });
 
-test("logs and skips a plan it cannot parse", async () => {
+test("logs and skips plans it cannot parse or save", async () => {
     const text = writePlan(7, "s1");
     writeFileSync(join(project, "tmp", "fix-issue-9-plan.md"), "---\nissue: [unclosed\n---\n");
+    writeFileSync(join(project, "tmp", "fix-issue-10-plan.md"), '---\nissue: "Made-up #10"\nsession: s1\n---\n');
     await run(answer("s1", 1000, "accept"));
 
     expect(versions().map(version => version.text)).toEqual([text]);
     expect(messages()).toHaveLength(1);
-    expect(readFileSync(logFile, "utf8")).toContain("fix-issue-9-plan.md");
+    const log = readFileSync(logFile, "utf8");
+    expect(log).toContain("fix-issue-9-plan.md");
+    expect(log).toContain("fix-issue-10-plan.md: Error: The plan has no repo.");
+});
+
+test("logs hook input it cannot parse", async () => {
+    writePlan(7, "s1");
+    await run("{made-up broken input");
+
+    expect(existsSync(database)).toBe(false);
+    expect(readFileSync(logFile, "utf8")).toContain("SyntaxError");
 });
 
 test("logs a database error", async () => {
@@ -304,4 +323,11 @@ test("writes nothing without a fully qualified config folder", async () => {
     expect(readdirSync(join(config, "foundry"))).toEqual([]);
     expect(existsSync(join(plugin, "foundry"))).toBe(false);
     expect(existsSync(join(plugin, "quality.db"))).toBe(false);
+});
+
+test("accepts a config folder that starts with two forward slashes", async () => {
+    writePlan(7, "s1");
+    await run(answer("s1", 1000, "accept"), `//./${config.replaceAll("\\", "/")}`);
+
+    expect(messages()).toHaveLength(1);
 });
