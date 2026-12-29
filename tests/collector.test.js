@@ -150,7 +150,8 @@ test("saves the chat explanation after a rejected plan is deleted", async () => 
 test("saves changed plans on chat messages", async () => {
     const first = writePlan(7, "s1");
     await run(chat("s1", 1000, "Made-up first chat"));
-    const second = writePlan(7, "s1", "Changed through the shell.");
+    const second = writePlan(7, "s1", "Changed through the shell.").replaceAll("\n", "\r\n");
+    writeFileSync(join(project, "tmp", "fix-issue-7-plan.md"), second);
     await run(chat("s1", 2000, "Made-up second chat"));
 
     expect(versions().map(version => [version.time, version.text])).toEqual([
