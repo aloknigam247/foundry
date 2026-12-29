@@ -34,9 +34,9 @@ jobs:
         shell: bash
     timeout-minutes: 5
 
-  dashboard-tests:
+  javascript-tests:
     if: needs.changes.outputs.javascript == 'true'
-    name: Dashboard tests
+    name: JavaScript tests
     needs: changes
     runs-on: windows-2022
     steps:
@@ -58,8 +58,8 @@ jobs:
         with:
           bun-version: "1.3.12"
 
-      - name: Run dashboard tests
-        run: bun run test:dashboard
+      - name: Run JavaScript tests
+        run: bun run test:dashboard && bun run test:collector
     timeout-minutes: 15
 
   javascript-lint:
@@ -78,15 +78,15 @@ jobs:
         run: bun run lint
     timeout-minutes: 15
 
-  launcher-tests:
+  powershell-tests:
     if: needs.changes.outputs.powershell == 'true'
-    name: Launcher tests
+    name: PowerShell tests
     needs: changes
     runs-on: windows-2022
     steps:
       - *checkout
 
-      - name: Run launcher tests
+      - name: Run PowerShell tests
         run: pwsh -NoProfile -File tests/run_launcher_tests.ps1
     timeout-minutes: 15
 
@@ -105,7 +105,7 @@ jobs:
   pr-gate:
     if: always()
     # Every other job must be listed in needs.
-    needs: [changes, dashboard-tests, javascript-lint, launcher-tests, powershell-lint]
+    needs: [changes, javascript-lint, javascript-tests, powershell-lint, powershell-tests]
     runs-on: ubuntu-latest
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')

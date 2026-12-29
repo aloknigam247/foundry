@@ -1,0 +1,18 @@
+{
+    "hooks": {
+        "postToolUse": [
+            {
+                "matcher": "ask_user",
+                "powershell": "bun \"$env:COPILOT_PLUGIN_ROOT\\collector.js\"",
+                "type": "command"
+            }
+        ],
+        "userPromptSubmitted": [
+            {
+                "powershell": "bun \"$env:COPILOT_PLUGIN_ROOT\\collector.js\"",
+                "type": "command"
+            }
+        ]
+    },
+    "version": 1
+}

@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "lint": "biome ci --error-on-warnings --assist-enabled=false .",
+    "test:collector": "bun test --timeout 30000 tests/collector.test.js",
     "test:dashboard": "node --test --test-reporter=spec tests/dashboard.test.js"
   }
 }

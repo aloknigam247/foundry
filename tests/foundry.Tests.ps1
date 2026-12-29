@@ -39,9 +39,14 @@ Describe "foundry.ps1" {
 
     It "launches the Copilot session through Windows Terminal" {
         $callerPath = Join-Path $TestDrive "a b; c'd"
+        $foundryPath = Join-Path $TestDrive "found'ry"
+        $launcher = Join-Path $foundryPath "foundry.ps1"
         $stubDirectory = Join-Path $TestDrive "bin"
         $stubArgsFile = Join-Path $TestDrive "copilot_args.json"
-        [void](New-Item -ItemType Directory -Path $callerPath, $stubDirectory)
+        [void](New-Item -ItemType Directory -Path $callerPath, $foundryPath, $stubDirectory)
+        Copy-Item -LiteralPath $script:launcher -Destination $foundryPath
+        Copy-Item -LiteralPath (Join-Path (Split-Path $script:launcher -Parent) "collector") -Destination $foundryPath `
+            -Recurse
         [IO.File]::WriteAllText(
             (Join-Path $stubDirectory "copilot.ps1"),
             "ConvertTo-Json -InputObject @(`$args) | Out-File -LiteralPath '$stubArgsFile' -Encoding utf8"
@@ -49,7 +54,7 @@ Describe "foundry.ps1" {
 
         Push-Location -LiteralPath $callerPath
         try {
-            $output = @(& $script:launcher)
+            $output = @(& $launcher)
         } finally {
             Pop-Location
         }
@@ -75,12 +80,13 @@ Describe "foundry.ps1" {
         }
 
         $copilotArgs = @(Get-Content -LiteralPath $stubArgsFile -Raw | ConvertFrom-Json)
-        $copilotArgs | Should -HaveCount 11
-        $copilotArgs[0..9] | Should -BeExactly @(
-            "-C", $callerPath, "--session-id", $sessionId, "--model", "auto", "--allow-all", "--mode", "interactive",
-            "--interactive"
+        $copilotArgs | Should -HaveCount 13
+        $copilotArgs[0..11] | Should -BeExactly @(
+            "-C", $callerPath, "--plugin-dir", (Join-Path $foundryPath "collector"),
+            "--session-id", $sessionId, "--model", "auto", "--allow-all", "--mode", "interactive", "--interactive"
         )
-        $prompt = $copilotArgs[10]
+        Join-Path $copilotArgs[3] "hooks.json" | Should -Exist
+        $prompt = $copilotArgs[12]
         $prompt | Should -Match ([regex]::Escape("approve the plan before editing and the fix before opening a PR"))
         $prompt | Should -Match ([regex]::Escape("In session $sessionId,"))
         $prompt | Should -Match ([regex]::Escape("Use name $script:botName and email $script:botEmail as the bot"))
