@@ -1,6 +1,6 @@
 const { Database } = require("bun:sqlite");
 const { afterEach, beforeEach, expect, test } = require("bun:test");
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 
@@ -130,14 +130,35 @@ test("saves the chat explanation after a rejected plan is deleted", async () => 
     ]);
 });
 
+test("saves changed plans on chat messages", async () => {
+    const first = writePlan(7, "s1");
+    await run(chat("s1", 1000, "Made-up first chat"));
+    const second = writePlan(7, "s1", "Changed through the shell.");
+    await run(chat("s1", 2000, "Made-up second chat"));
+
+    expect(versions().map(version => [version.time, version.text])).toEqual([
+        [1000, first],
+        [2000, second],
+    ]);
+    expect(messages()).toEqual([
+        { question: null, session: "s1", text: "Made-up first chat", time: 1000 },
+        { question: null, session: "s1", text: "Made-up second chat", time: 2000 },
+    ]);
+});
+
 test("saves nothing for a session without a plan", async () => {
     await run(chat("s1", 1000, "Made-up chat"));
-    writePlan(7, "s2");
-    await run(chat("s1", 2000, "Made-up chat again"));
 
     expect(rows("SELECT * FROM runs")).toEqual([]);
     expect(versions()).toEqual([]);
     expect(messages()).toEqual([]);
+
+    writePlan(7, "s2");
+    await run(answer("s2", 2000, "accept"));
+    await run(chat("s1", 3000, "Made-up chat again"));
+
+    expect(versions().map(version => version.session)).toEqual(["s2"]);
+    expect(messages().map(message => message.session)).toEqual(["s2"]);
 });
 
 test("skips Copilot notification prompts", async () => {
@@ -153,6 +174,8 @@ test("skips Copilot notification prompts", async () => {
 test("saves both sessions after waiting for another writer", async () => {
     const plans = { s1: writePlan(7, "s1"), s2: writePlan(8, "s2") };
     const holder = new Database(database);
+    // COMMIT must wait while a starting child briefly reads the schema.
+    holder.run("PRAGMA busy_timeout = 10000");
     holder.run("BEGIN IMMEDIATE");
     const children = [start(answer("s1", 1000, "one")), start(answer("s2", 1000, "two"))];
     try {
@@ -206,6 +229,53 @@ test("logs a database error", async () => {
     await run(answer("s1", 1000, "accept"));
 
     expect(readFileSync(logFile, "utf8")).toMatch(/^\d{4}-\d{2}-\d{2}T.* SQLiteError/);
+});
+
+test("rolls back the plan version when the message cannot be saved", async () => {
+    writePlan(7, "s1");
+    await run(answer("s1", 1000, "accept"));
+    const db = new Database(database);
+    db.run("CREATE TRIGGER fail BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'made-up failure'); END");
+    db.close();
+    writePlan(7, "s1", "Changed before a failed save.");
+    await run(answer("s1", 2000, "accept again"));
+
+    expect(versions()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+    expect(readFileSync(logFile, "utf8")).toContain("made-up failure");
+});
+
+test("runs the collector through the plugin's hook commands", async () => {
+    const { hooks } = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"));
+    const pluginRoot = join(root, "plug in");
+    expect(JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8")).name).toBe("collector");
+    expect(Object.keys(hooks)).toEqual(["postToolUse", "userPromptSubmitted"]);
+    expect(Object.values(hooks).map(entries => entries.map(hook => [hook.type, hook.matcher]))).toEqual([
+        [["command", "ask_user"]],
+        [["command", undefined]],
+    ]);
+
+    cpSync(plugin, pluginRoot, { recursive: true });
+    writePlan(7, "s1");
+    const events = { postToolUse: answer("s1", 1000, "accept"), userPromptSubmitted: chat("s1", 2000, "Made-up chat") };
+    for (const [name, [hook]] of Object.entries(hooks)) {
+        await finish(
+            Bun.spawn(["pwsh", "-NoProfile", "-NoLogo", "-Command", hook.powershell], {
+                cwd: pluginRoot,
+                env: {
+                    ...process.env,
+                    COPILOT_PLUGIN_ROOT: pluginRoot,
+                    COPILOT_PROJECT_DIR: project,
+                    XDG_CONFIG_HOME: config,
+                },
+                stderr: "pipe",
+                stdin: new Response(JSON.stringify(events[name])),
+                stdout: "pipe",
+            }),
+        );
+    }
+
+    expect(messages().map(message => message.text)).toEqual(["accept", "Made-up chat"]);
 });
 
 test("writes nothing without an absolute config folder", async () => {
