@@ -231,6 +231,13 @@ test("logs a database error", async () => {
     expect(readFileSync(logFile, "utf8")).toMatch(/^\d{4}-\d{2}-\d{2}T.* SQLiteError/);
 });
 
+test("exits quietly when the log cannot be written either", async () => {
+    writePlan(7, "s1");
+    mkdirSync(database);
+    mkdirSync(logFile);
+    await run(answer("s1", 1000, "accept"));
+});
+
 test("rolls back the plan version when the message cannot be saved", async () => {
     writePlan(7, "s1");
     await run(answer("s1", 1000, "accept"));
@@ -249,18 +256,16 @@ test("runs the collector through the plugin's hook commands", async () => {
     const { hooks } = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"));
     const pluginRoot = join(root, "plug in");
     expect(JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8")).name).toBe("collector");
-    expect(Object.keys(hooks)).toEqual(["postToolUse", "userPromptSubmitted"]);
-    expect(Object.values(hooks).map(entries => entries.map(hook => [hook.type, hook.matcher]))).toEqual([
-        [["command", "ask_user"]],
-        [["command", undefined]],
-    ]);
+    expect(Object.keys(hooks).sort()).toEqual(["postToolUse", "userPromptSubmitted"]);
+    expect(hooks.postToolUse.map(hook => [hook.type, hook.matcher])).toEqual([["command", "ask_user"]]);
+    expect(hooks.userPromptSubmitted.map(hook => [hook.type, hook.matcher])).toEqual([["command", undefined]]);
 
     cpSync(plugin, pluginRoot, { recursive: true });
     writePlan(7, "s1");
     const events = { postToolUse: answer("s1", 1000, "accept"), userPromptSubmitted: chat("s1", 2000, "Made-up chat") };
-    for (const [name, [hook]] of Object.entries(hooks)) {
+    for (const name of ["postToolUse", "userPromptSubmitted"]) {
         await finish(
-            Bun.spawn(["pwsh", "-NoProfile", "-NoLogo", "-Command", hook.powershell], {
+            Bun.spawn(["pwsh", "-NoProfile", "-NoLogo", "-Command", hooks[name][0].powershell], {
                 cwd: pluginRoot,
                 env: {
                     ...process.env,

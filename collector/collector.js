@@ -91,7 +91,13 @@ function save(event, plans, file) {
 if (configHome && isAbsolute(configHome)) {
     const directory = join(configHome, "foundry");
     const logFile = join(directory, "quality.log");
-    const log = text => appendFileSync(logFile, `${new Date().toISOString()} ${text}\n`);
+    const log = text => {
+        try {
+            appendFileSync(logFile, `${new Date().toISOString()} ${text}\n`);
+        } catch {
+            // Nothing is left to report to, and the hook must still exit quietly.
+        }
+    };
     try {
         const event = JSON.parse(readFileSync(0, "utf8"));
         // Copilot's own notifications arrive as prompts but are not user messages.
