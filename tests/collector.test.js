@@ -1,0 +1,223 @@
+const { Database } = require("bun:sqlite");
+const { afterEach, beforeEach, expect, test } = require("bun:test");
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+
+const plugin = join(__dirname, "..", "collector");
+const question = "Approve the plan?";
+const title = 'Made-up "title" é — ✓';
+let config;
+let database;
+let logFile;
+let project;
+let root;
+
+beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "foundry-collector-"));
+    config = join(root, "config");
+    database = join(config, "foundry", "quality.db");
+    logFile = join(config, "foundry", "quality.log");
+    project = join(root, "project");
+    mkdirSync(join(config, "foundry"), { recursive: true });
+    mkdirSync(project);
+});
+
+afterEach(() => {
+    rmSync(root, { force: true, recursive: true });
+});
+
+function writePlan(issue, session, body = "Step one.") {
+    const text =
+        `---\nrepo: owner/name\nissue: "${title.replaceAll('"', '\\"')} #${issue}"\ntype: feat\nsession: ${session}\n` +
+        `---\n\n# Made-up plan\n\n${body}\n`;
+    mkdirSync(join(project, "tmp"), { recursive: true });
+    writeFileSync(join(project, "tmp", `fix-issue-${issue}-plan.md`), text);
+    return text;
+}
+
+function answer(sessionId, timestamp, response) {
+    return {
+        cwd: project,
+        sessionId,
+        timestamp,
+        toolArgs: { message: question, requestedSchema: {} },
+        toolName: "ask_user",
+        toolResult: { resultType: "success", textResultForLlm: `User responded: ${response}` },
+    };
+}
+
+function chat(sessionId, timestamp, prompt) {
+    return { cwd: project, prompt, sessionId, timestamp };
+}
+
+function start(event, configHome = config) {
+    const env = { ...process.env, COPILOT_PROJECT_DIR: project, XDG_CONFIG_HOME: configHome };
+    if (configHome === null) {
+        delete env.XDG_CONFIG_HOME;
+    }
+    return Bun.spawn([process.execPath, join(plugin, "collector.js")], {
+        cwd: root,
+        env,
+        stderr: "pipe",
+        stdin: new Response(JSON.stringify(event)),
+        stdout: "pipe",
+    });
+}
+
+async function finish(child) {
+    const [exitCode, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+    ]);
+    expect({ exitCode, stderr, stdout }).toEqual({ exitCode: 0, stderr: "", stdout: "" });
+}
+
+async function run(event, configHome) {
+    await finish(start(event, configHome));
+}
+
+function rows(sql) {
+    const db = new Database(database, { readonly: true });
+    try {
+        return db.query(sql).all();
+    } finally {
+        db.close();
+    }
+}
+
+function versions() {
+    return rows("SELECT run, step, session, time, text FROM versions ORDER BY rowid");
+}
+
+function messages() {
+    return rows("SELECT session, time, question, text FROM messages ORDER BY rowid");
+}
+
+test("saves each changed plan with the answers", async () => {
+    const first = writePlan(7, "s1");
+    await run(answer("s1", 1000, "change step one"));
+    const second = writePlan(7, "s1", "Step one, changed.");
+    await run(answer("s1", 2000, "accept"));
+
+    expect(rows("SELECT id, repo, issue, title FROM runs")).toEqual([{ id: 1, issue: 7, repo: "owner/name", title }]);
+    expect(versions()).toEqual([
+        { run: 1, session: "s1", step: "plan", text: first, time: 1000 },
+        { run: 1, session: "s1", step: "plan", text: second, time: 2000 },
+    ]);
+    expect(messages()).toEqual([
+        { question, session: "s1", text: "change step one", time: 1000 },
+        { question, session: "s1", text: "accept", time: 2000 },
+    ]);
+
+    await run(answer("s1", 3000, "ok"));
+    expect(versions()).toHaveLength(2);
+    expect(messages()).toHaveLength(3);
+    expect(existsSync(logFile)).toBe(false);
+});
+
+test("saves the chat explanation after a rejected plan is deleted", async () => {
+    writePlan(7, "s1");
+    await run(answer("s1", 1000, "reject"));
+    rmSync(join(project, "tmp", "fix-issue-7-plan.md"));
+    await run(chat("s1", 2000, "Made-up reason é — ✓"));
+
+    expect(versions()).toHaveLength(1);
+    expect(messages()).toEqual([
+        { question, session: "s1", text: "reject", time: 1000 },
+        { question: null, session: "s1", text: "Made-up reason é — ✓", time: 2000 },
+    ]);
+});
+
+test("saves nothing for a session without a plan", async () => {
+    await run(chat("s1", 1000, "Made-up chat"));
+    writePlan(7, "s2");
+    await run(chat("s1", 2000, "Made-up chat again"));
+
+    expect(rows("SELECT * FROM runs")).toEqual([]);
+    expect(versions()).toEqual([]);
+    expect(messages()).toEqual([]);
+});
+
+test("skips Copilot notification prompts", async () => {
+    writePlan(7, "s1");
+    await run(answer("s1", 1000, "accept"));
+    writePlan(7, "s1", "Changed while a subagent ran.");
+    await run(chat("s1", 2000, '<system_notification>\nAgent "x" has finished.\n</system_notification>'));
+
+    expect(versions()).toHaveLength(1);
+    expect(messages()).toHaveLength(1);
+});
+
+test("saves both sessions after waiting for another writer", async () => {
+    const plans = { s1: writePlan(7, "s1"), s2: writePlan(8, "s2") };
+    const holder = new Database(database);
+    holder.run("BEGIN IMMEDIATE");
+    const children = [start(answer("s1", 1000, "one")), start(answer("s2", 1000, "two"))];
+    try {
+        await Bun.sleep(6000);
+        expect(children.map(child => child.exitCode)).toEqual([null, null]);
+    } finally {
+        holder.run("COMMIT");
+        holder.close();
+    }
+    await Promise.all(children.map(finish));
+
+    expect(
+        rows("SELECT v.session, r.issue, v.text FROM versions v JOIN runs r ON r.id = v.run ORDER BY v.session"),
+    ).toEqual([
+        { issue: 7, session: "s1", text: plans.s1 },
+        { issue: 8, session: "s2", text: plans.s2 },
+    ]);
+    expect(rows("SELECT session, text FROM messages ORDER BY session")).toEqual([
+        { session: "s1", text: "one" },
+        { session: "s2", text: "two" },
+    ]);
+    expect(existsSync(logFile)).toBe(false);
+});
+
+test("keeps one run for an issue across sessions", async () => {
+    writePlan(7, "s1");
+    await run(answer("s1", 1000, "reject"));
+    writePlan(7, "s2", "A new attempt.");
+    await run(answer("s2", 2000, "accept"));
+
+    expect(rows("SELECT id FROM runs")).toEqual([{ id: 1 }]);
+    expect(rows("SELECT run, session FROM versions ORDER BY rowid")).toEqual([
+        { run: 1, session: "s1" },
+        { run: 1, session: "s2" },
+    ]);
+});
+
+test("logs and skips a plan it cannot parse", async () => {
+    const text = writePlan(7, "s1");
+    writeFileSync(join(project, "tmp", "fix-issue-9-plan.md"), "---\nissue: [unclosed\n---\n");
+    await run(answer("s1", 1000, "accept"));
+
+    expect(versions().map(version => version.text)).toEqual([text]);
+    expect(messages()).toHaveLength(1);
+    expect(readFileSync(logFile, "utf8")).toContain("fix-issue-9-plan.md");
+});
+
+test("logs a database error", async () => {
+    writePlan(7, "s1");
+    mkdirSync(database);
+    await run(answer("s1", 1000, "accept"));
+
+    expect(readFileSync(logFile, "utf8")).toMatch(/^\d{4}-\d{2}-\d{2}T.* SQLiteError/);
+});
+
+test("writes nothing without an absolute config folder", async () => {
+    writePlan(7, "s1");
+    for (const configHome of [null, "relative"]) {
+        await run(answer("s1", 1000, "accept"), configHome);
+    }
+
+    for (const folder of [root, join(root, "relative"), plugin]) {
+        expect(existsSync(join(folder, "foundry"))).toBe(false);
+        expect(existsSync(join(folder, "quality.db"))).toBe(false);
+    }
+    expect(existsSync(database)).toBe(false);
+    expect(existsSync(logFile)).toBe(false);
+});

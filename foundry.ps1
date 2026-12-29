@@ -102,12 +102,14 @@ and the branch rulesets prove required human approval and conversation resolutio
 
 $dashboardLiteral = "'" + (Join-Path $PSScriptRoot "dashboard.js").Replace("'", "''") + "'"
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
+$pluginLiteral = "'" + (Join-Path $PSScriptRoot "collector").Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
 $sessionLiteral = "'" + $sessionId + "'"
 $childCommand = "`$dashboardPath = $dashboardLiteral; " +
 "`$directory = $directoryLiteral; " +
 "`$sessionId = $sessionLiteral; " +
 "`$prompt = $promptLiteral; " +
+"`$pluginDirectory = $pluginLiteral; " +
 @'
 & {
     function Stop-Dashboard($process) {
@@ -154,7 +156,8 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
             }
         }
 
-        & copilot -C $directory --session-id $sessionId --model auto --allow-all --mode interactive --interactive $prompt
+        & copilot -C $directory --plugin-dir $pluginDirectory --session-id $sessionId --model auto --allow-all `
+            --mode interactive --interactive $prompt
     } finally {
         Stop-Dashboard $dashboard
     }

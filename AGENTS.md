@@ -40,3 +40,4 @@ Do not add code, options or checks for:
   can break them once the checkout that launched them is updated.
 - Only `foundry_app.ps1` handles the App key and tokens. Give tokens to child processes only through the environment,
   never in arguments or output.
+- `quality.db` holds private repository text. Use made-up text in tests, issues, PRs and screenshots.

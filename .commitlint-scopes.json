@@ -1,5 +1,7 @@
 [
   "ai",
+  "collector",
   "dashboard",
-  "launcher"
+  "launcher",
+  "metrics"
 ]

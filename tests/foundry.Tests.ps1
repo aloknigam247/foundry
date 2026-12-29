@@ -75,12 +75,13 @@ Describe "foundry.ps1" {
         }
 
         $copilotArgs = @(Get-Content -LiteralPath $stubArgsFile -Raw | ConvertFrom-Json)
-        $copilotArgs | Should -HaveCount 11
-        $copilotArgs[0..9] | Should -BeExactly @(
-            "-C", $callerPath, "--session-id", $sessionId, "--model", "auto", "--allow-all", "--mode", "interactive",
-            "--interactive"
+        $copilotArgs | Should -HaveCount 13
+        $copilotArgs[0..11] | Should -BeExactly @(
+            "-C", $callerPath, "--plugin-dir", (Join-Path (Split-Path $script:launcher -Parent) "collector"),
+            "--session-id", $sessionId, "--model", "auto", "--allow-all", "--mode", "interactive", "--interactive"
         )
-        $prompt = $copilotArgs[10]
+        Join-Path $copilotArgs[3] "hooks.json" | Should -Exist
+        $prompt = $copilotArgs[12]
         $prompt | Should -Match ([regex]::Escape("approve the plan before editing and the fix before opening a PR"))
         $prompt | Should -Match ([regex]::Escape("In session $sessionId,"))
         $prompt | Should -Match ([regex]::Escape("Use name $script:botName and email $script:botEmail as the bot"))

@@ -2,8 +2,8 @@
 
 ## Issue-to-PR launcher
 
-Requires PowerShell 7.3+, Windows Terminal, Git for Windows, GitHub CLI (`gh`) and Copilot CLI with `fix-issue`.
-Keep your normal Copilot sign-in and configure Fusion Max in the caller's effective settings. Foundry uses
+Requires PowerShell 7.3+, Windows Terminal, Git for Windows, GitHub CLI (`gh`), Bun 1.3.12 and Copilot CLI with
+`fix-issue`. Keep your normal Copilot sign-in and configure Fusion Max in the caller's effective settings. Foundry uses
 `--model auto`. Use a trusted checkout with a single matching GitHub.com HTTPS `origin` for fetch and push.
 
 ### One-time setup
@@ -46,10 +46,19 @@ repository-scoped App access, and returns their output and exit code. The worker
 commands. It refuses `gh auth` and every other command; refusals exit 64 with a `foundry:` message. Never dot-source
 the helper or substitute personal authentication.
 
+### Plans and answers
+
+Workers load the `collector` plugin from your Foundry checkout with `--plugin-dir`. After each `ask_user` answer and
+chat message, it saves the session's `fix-issue` plan from the checkout's `tmp` folder when its text changed, and what
+you wrote, to `quality.db` next to `config.json`. Once a session has a saved plan, every message is kept, even after
+the plan file is deleted. Copilot's own notification prompts are skipped. Errors go to `quality.log` in the same folder
+and never interrupt the session. `quality.db` holds private repository text, so keep it out of Git.
+
 ### Recovery
 
-Resume with `copilot --resume <session-id>` from the intended worktree. Each operation uses the active worktree's
-current `origin`. Switching worktrees or changing `origin` can redirect the next operation to a different repository.
+Resume with `copilot --resume <session-id> --plugin-dir "D:\foundry\collector"` from the intended worktree; without
+`--plugin-dir` the resumed session saves no plans or answers. Each operation uses the active worktree's current
+`origin`. Switching worktrees or changing `origin` can redirect the next operation to a different repository.
 To check the destination and bot identity from that worktree:
 
 ```ps1
@@ -102,6 +111,7 @@ pwsh -NoProfile -File tests/lint_powershell.ps1
 pwsh -NoProfile -File tests/run_launcher_tests.ps1
 bun run lint
 bun run test:dashboard
+bun run test:collector
 ```
 
 The checks use temporary files and ports. They need no App credentials, running dashboard, GitHub writes or AI calls.
