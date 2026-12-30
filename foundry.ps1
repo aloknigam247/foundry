@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $callerDirectory = (Get-Location).Path
-$helper = Join-Path $PSScriptRoot "foundry_app.ps1"
+$helperPath = Join-Path $PSScriptRoot "foundry_app.ps1"
 $sessionId = [guid]::NewGuid().ToString()
 $statusDirectory = Join-Path $PSScriptRoot "tmp"
 $statusPath = Join-Path $statusDirectory "foundry_status.txt"
@@ -9,22 +9,25 @@ $statusLiteral = "'" + $statusPath.Replace("'", "''") + "'"
 
 [void][IO.Directory]::CreateDirectory($statusDirectory)
 Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "launched"
+
 try {
-    $check = @(& pwsh -NoProfile -NonInteractive -File $helper $callerDirectory)
-    $checkExitCode = $LASTEXITCODE
-    $botEmail = @($check -cmatch '^email: \S+@\S+$')
-    $botName = @($check -cmatch '^name: \S+$')
-    if ($checkExitCode -ne 0 -or $botEmail.Count -ne 1 -or $botName.Count -ne 1) {
+    $preflightOutput = @(& pwsh -NoProfile -NonInteractive -File $helperPath $callerDirectory)
+    $preflightExitCode = $LASTEXITCODE
+
+    $emailLines = @($preflightOutput -cmatch '^email: \S+@\S+$')
+    $nameLines = @($preflightOutput -cmatch '^name: \S+$')
+    if ($preflightExitCode -ne 0 -or $emailLines.Count -ne 1 -or $nameLines.Count -ne 1) {
         throw "Check the dotFoundry setup and the caller's origin."
     }
-    $botEmail = $botEmail[0].Substring(7)
-    $botName = $botName[0].Substring(6)
+
+    $botEmail = $emailLines[0].Substring(7)
+    $botName = $nameLines[0].Substring(6)
 } catch {
     Set-Content -LiteralPath $statusPath -Encoding utf8 -Value "stopped: dotFoundry preflight failed"
     throw
 }
 
-$helperLiteral = "'" + $helper.Replace("'", "''") + "'"
+$helperLiteral = "'" + $helperPath.Replace("'", "''") + "'"
 $prompt = @(
     "Use the installed fix-issue skill in the caller's checkout."
     "Select an eligible issue if none is specified."
@@ -100,11 +103,13 @@ Classic branch protection is unreadable, so keep auto-merge off unless the repos
 and the branch rulesets prove required human approval and conversation resolution.
 "@
 
+# The child shell parses these values as PowerShell literals, including any quotes in paths or the prompt.
 $dashboardLiteral = "'" + (Join-Path $PSScriptRoot "dashboard.js").Replace("'", "''") + "'"
 $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
 $pluginLiteral = "'" + (Join-Path $PSScriptRoot "collector").Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
 $sessionLiteral = "'" + $sessionId + "'"
+
 $childCommand = "`$dashboardPath = $dashboardLiteral; " +
 "`$directory = $directoryLiteral; " +
 "`$sessionId = $sessionLiteral; " +
@@ -163,6 +168,7 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
     }
 }
 '@
+
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
 
 try {

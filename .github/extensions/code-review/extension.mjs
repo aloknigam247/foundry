@@ -140,11 +140,13 @@ function resolveWorktree(requestedWorktree) {
   if (typeof requestedWorktree !== "string" || !path.isAbsolute(requestedWorktree)) {
     throw new Error("worktree must be an absolute checkout root");
   }
+
   const worktree = path.resolve(git(requestedWorktree, "rev-parse", "--show-toplevel"));
   const commonDir = (dir) => git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir");
   if (path.relative(worktree, requestedWorktree) || path.relative(commonDir(worktree), commonDir(REPO_ROOT))) {
     throw new Error(`${requestedWorktree} is not a worktree of ${REPO_ROOT}`);
   }
+
   return worktree;
 }
 
@@ -155,6 +157,7 @@ function resolvePlan(requestedPlan) {
   if (typeof requestedPlan !== "string" || !path.isAbsolute(requestedPlan)) {
     throw new Error("plan must be an absolute file path");
   }
+
   return { plan: requestedPlan, planText: readFileSync(requestedPlan, "utf8") };
 }
 
@@ -162,18 +165,21 @@ function resolveScope(requestedBase, requestedWorktree, requestedPlan) {
   let defaultRef = "origin/main";
   const worktree = resolveWorktree(requestedWorktree);
   const plan = resolvePlan(requestedPlan);
+
   try {
     defaultRef = git(worktree, "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
   } catch {
     // origin/HEAD is unset in clones that never ran `git remote set-head`.
   }
+
   // Resolving to a commit keeps an option-like base out of the git diff arguments.
   const base = requestedBase
     ? git(worktree, "rev-parse", "--verify", "--end-of-options", `${requestedBase}^{commit}`)
     : git(worktree, "merge-base", "HEAD", defaultRef);
-  const changed = lines(git(worktree, "diff", "--name-status", base));
-  const untracked = lines(git(worktree, "ls-files", "--others", "--exclude-standard")).map((file) => `?\t${file}`);
-  return { base, files: [...changed, ...untracked], worktree, ...plan };
+
+  const trackedChanges = lines(git(worktree, "diff", "--name-status", base));
+  const untrackedFiles = lines(git(worktree, "ls-files", "--others", "--exclude-standard")).map((file) => `?\t${file}`);
+  return { base, files: [...trackedChanges, ...untrackedFiles], worktree, ...plan };
 }
 
 function planBrief(scope) {
@@ -184,12 +190,13 @@ function planBrief(scope) {
 }
 
 function changeBrief(scope) {
-  const worktree = `'${scope.worktree.replaceAll("'", "''")}'`;
+  const quotedWorktree = `'${scope.worktree.replaceAll("'", "''")}'`;
+
   return (
     `Review only the worktree at ${scope.worktree}; relative paths in this prompt are relative to it. Your ` +
     `working directory may be another checkout: read and search only files under that worktree, by absolute ` +
-    `path, and run git as \`git -C ${worktree}\`. The change is the diff between base ${scope.base} ` +
-    `and that working tree: run \`git -C ${worktree} diff ${scope.base}\` and read untracked files ` +
+    `path, and run git as \`git -C ${quotedWorktree}\`. The change is the diff between base ${scope.base} ` +
+    `and that working tree: run \`git -C ${quotedWorktree} diff ${scope.base}\` and read untracked files ` +
     `(status ?). Changed files:\n${scope.files.join("\n")}`
   );
 }
@@ -197,6 +204,7 @@ function changeBrief(scope) {
 function lensPrompt(key, scope) {
   const lens = LENSES[key];
   const plan = key === "simplification" ? planBrief(scope) : "";
+
   return `${REVIEWER_PROMPT}
 
 ${changeBrief(scope)}${plan}
@@ -233,11 +241,13 @@ async function critique(ctx, findings, scope) {
       label: `critic:${agent}`,
       schema: VERDICTS_SCHEMA,
     });
+
     if (result) {
       return { critic: agent, verdicts: result.verdicts };
     }
     ctx.log(`Critic ${agent} failed`);
   }
+
   return { critic: "failed", verdicts: [] };
 }
 
@@ -248,11 +258,13 @@ async function reviewLens(ctx, key, scope) {
       label: `review:${key}:${agent}`,
       schema: FINDINGS_SCHEMA,
     });
+
     if (result?.complete) {
       return result;
     }
     ctx.log(`Review lens ${key} failed with ${agent}`);
   }
+
   return null;
 }
 
@@ -279,12 +291,17 @@ const codeReview = defineWorkflow({
     if (!scope.files.length) {
       return { base: scope.base, status: "empty", worktree: scope.worktree, ...plan };
     }
+
     ctx.phase("Review");
-    const keys = Object.keys(LENSES);
-    const results = await ctx.parallel(keys.map((key) => () => reviewLens(ctx, key, scope)));
-    const failedLenses = keys.filter((_, index) => results[index] === null);
-    const findings = keys.flatMap((key, index) =>
-      (results[index]?.findings ?? []).map((finding, n) => ({ id: `${key}-${n + 1}`, lens: key, ...finding })),
+    const lensKeys = Object.keys(LENSES);
+    const lensResults = await ctx.parallel(lensKeys.map((key) => () => reviewLens(ctx, key, scope)));
+    const failedLenses = lensKeys.filter((_, index) => lensResults[index] === null);
+    const findings = lensKeys.flatMap((key, index) =>
+      (lensResults[index]?.findings ?? []).map((finding, findingIndex) => ({
+        id: `${key}-${findingIndex + 1}`,
+        lens: key,
+        ...finding,
+      })),
     );
 
     ctx.phase("Critique");
@@ -293,16 +310,19 @@ const codeReview = defineWorkflow({
       : { critic: "skipped", verdicts: [] };
 
     ctx.phase("Report");
-    const buckets = { accept: "accepted", downvote: "downvoted", reject: "rejected" };
-    const byId = new Map(verdicts.map((verdict) => [verdict.id, verdict]));
+    const bucketByVerdict = { accept: "accepted", downvote: "downvoted", reject: "rejected" };
+    const verdictById = new Map(verdicts.map((verdict) => [verdict.id, verdict]));
 
     const report = { accepted: [], downvoted: [], rejected: [], unreviewed: [] };
     for (const finding of findings) {
-      const verdict = byId.get(finding.id);
-      let bucket = buckets[verdict?.verdict] ?? "unreviewed";
+      const verdict = verdictById.get(finding.id);
+      let bucket = bucketByVerdict[verdict?.verdict] ?? "unreviewed";
+
+      // A valid downvote must move to a less severe rank, which has a larger number.
       if (bucket === "downvoted" && !(SEVERITY_ORDER[verdict.severity] > SEVERITY_ORDER[finding.severity])) {
         bucket = "unreviewed";
       }
+
       const entry = verdict
         ? {
             ...finding,
@@ -313,6 +333,7 @@ const codeReview = defineWorkflow({
         : finding;
       report[bucket].push(entry);
     }
+
     report.accepted.sort((a, b) => SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity]);
     return {
       base: scope.base,

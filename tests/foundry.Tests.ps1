@@ -9,6 +9,17 @@ BeforeAll {
     function Get-Status {
         [IO.File]::ReadAllText($script:mockStatusFile)
     }
+
+    function Invoke-CopilotStub($EncodedCommand, $StubDirectory) {
+        # Only the stub should be visible to the child shell.
+        $originalPath = $env:PATH
+        try {
+            $env:PATH = $StubDirectory
+            & "$PSHOME\pwsh.exe" -NoProfile -NonInteractive -EncodedCommand $EncodedCommand
+        } finally {
+            $env:PATH = $originalPath
+        }
+    }
 }
 
 Describe "foundry.ps1" {
@@ -40,9 +51,10 @@ Describe "foundry.ps1" {
     It "launches the Copilot session through Windows Terminal" {
         $callerPath = Join-Path $TestDrive "a b; c'd"
         $foundryPath = Join-Path $TestDrive "found'ry"
-        $launcher = Join-Path $foundryPath "foundry.ps1"
+        $launcherCopy = Join-Path $foundryPath "foundry.ps1"
         $stubDirectory = Join-Path $TestDrive "bin"
         $stubArgsFile = Join-Path $TestDrive "copilot_args.json"
+
         [void](New-Item -ItemType Directory -Path $callerPath, $foundryPath, $stubDirectory)
         Copy-Item -LiteralPath $script:launcher -Destination $foundryPath
         Copy-Item -LiteralPath (Join-Path (Split-Path $script:launcher -Parent) "collector") -Destination $foundryPath `
@@ -54,7 +66,7 @@ Describe "foundry.ps1" {
 
         Push-Location -LiteralPath $callerPath
         try {
-            $output = @(& $launcher)
+            $output = @(& $launcherCopy)
         } finally {
             Pop-Location
         }
@@ -65,20 +77,14 @@ Describe "foundry.ps1" {
         Get-Status | Should -BeExactly "launched"
         $script:mockStatusPaths | Should -HaveCount 1
         $script:mockStatusPaths[0] | Should -BeLikeExactly "*\tmp\foundry_status.txt"
+
         Should -Invoke pwsh -Times 1 -Exactly
         Should -Invoke wt.exe -Times 1 -Exactly
-        $wtArgs = $script:mockWtCalls[0]
-        $wtArgs | Should -HaveCount 7
-        $wtArgs[0..5] | Should -BeExactly @("-w", "new", "pwsh", "-NoProfile", "-NoExit", "-EncodedCommand")
+        $terminalArgs = $script:mockWtCalls[0]
+        $terminalArgs | Should -HaveCount 7
+        $terminalArgs[0..5] | Should -BeExactly @("-w", "new", "pwsh", "-NoProfile", "-NoExit", "-EncodedCommand")
 
-        $path = $env:PATH
-        try {
-            $env:PATH = $stubDirectory
-            & "$PSHOME\pwsh.exe" -NoProfile -NonInteractive -EncodedCommand $wtArgs[6]
-        } finally {
-            $env:PATH = $path
-        }
-
+        Invoke-CopilotStub $terminalArgs[6] $stubDirectory
         $copilotArgs = @(Get-Content -LiteralPath $stubArgsFile -Raw | ConvertFrom-Json)
         $copilotArgs | Should -HaveCount 13
         $copilotArgs[0..11] | Should -BeExactly @(
@@ -86,11 +92,12 @@ Describe "foundry.ps1" {
             "--session-id", $sessionId, "--model", "auto", "--allow-all", "--mode", "interactive", "--interactive"
         )
         Join-Path $copilotArgs[3] "hooks.json" | Should -Exist
+
         $prompt = $copilotArgs[12]
         $prompt | Should -Match ([regex]::Escape("approve the plan before editing and the fix before opening a PR"))
         $prompt | Should -Match ([regex]::Escape("In session $sessionId,"))
         $prompt | Should -Match ([regex]::Escape("Use name $script:botName and email $script:botEmail as the bot"))
-        $flatPrompt = $prompt -replace "\s+", " "
+        $singleLinePrompt = $prompt -replace "\s+", " "
         @(
             "except the branch-location question and slow-build fallback replaced below."
             "never offer or use in-place implementation."
@@ -98,7 +105,7 @@ Describe "foundry.ps1" {
             "reuse the worktree under that .worktree that already has its branch checked out;"
             "stop and explain without switching to in-place work."
             "the dedicated-worktree rule"
-        ) | ForEach-Object { $flatPrompt | Should -Match ([regex]::Escape($_)) }
+        ) | ForEach-Object { $singleLinePrompt | Should -Match ([regex]::Escape($_)) }
     }
 
     It "propagates a status write failure" {
