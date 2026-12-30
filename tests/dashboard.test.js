@@ -296,6 +296,27 @@ test("invalid updates and page writes leave the status unchanged", async () => {
     await expectStatus(200, `Current\n${saved}\n\nBacklog\n#5 Five\n#8 Eight`);
 });
 
+test("an update split inside a UTF-8 character is saved intact", async () => {
+    await expectUpdate({ stage: "selecting" }, 204);
+    const body = Buffer.from(JSON.stringify({ issue: "#7 Ünïcode | ✓", stage: "planning" }));
+    const split = body.indexOf(Buffer.from("Ü")) + 1;
+    const chunk = part => Buffer.concat([Buffer.from(`${part.length.toString(16)}\r\n`), part, Buffer.from("\r\n")]);
+
+    const response = await sendRawRequest(
+        Buffer.concat([
+            Buffer.from(
+                `POST /update HTTP/1.1\r\nHost: ${host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n`,
+            ),
+            chunk(body.subarray(0, split)),
+            chunk(body.subarray(split)),
+            Buffer.from("0\r\n\r\n"),
+        ]),
+    );
+
+    assert.match(response, /^HTTP\/1\.1 204 No Content\r\n/);
+    assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | planning");
+});
+
 test("a failed save keeps the previous status", async () => {
     mockGh(openIssues);
     await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "planning" }, 204);
@@ -322,9 +343,14 @@ test("HTTP methods and paths", async () => {
     assert.equal((await get("/status", "HEAD")).status, 200);
     assert.equal((await get("/x")).status, 404);
 
-    const post = await get("/status", "POST");
-    assert.equal(post.status, 405);
-    assert.equal(post.headers.get("allow"), "GET, HEAD");
+    await expectUpdate({ stage: "planning" }, 204);
+    const put = await fetch(`http://${host}:${port}/update`, {
+        body: JSON.stringify({ stage: "completed" }),
+        method: "PUT",
+    });
+    assert.equal(put.status, 405);
+    assert.equal(put.headers.get("allow"), "GET, HEAD");
+    assert.equal(readFileSync(statusFile, "utf8"), "planning");
 
     const head = await sendRawRequest(`HEAD /status HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
     assert.match(head, /^HTTP\/1\.1 200 OK\r\n/);

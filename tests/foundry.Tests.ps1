@@ -35,8 +35,9 @@ try { $null = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4317/update'
         $body.stage | Should -BeExactly $Stage
     }
 
-    # Runs a script in a child shell whose Invoke-RestMethod records each call instead of sending it, so tests never
-    # reach a real dashboard. Warnings are returned with the output.
+    # Runs a script in a child shell whose Invoke-RestMethod records each call instead of sending it and whose
+    # Start-Process prints its target instead of opening it, so tests never reach a real dashboard or browser.
+    # Warnings are returned with the output.
     function Invoke-WithRestStub($Script, $CallsFile, [bool]$Fail = $false, $Path = $env:PATH) {
         $callsLiteral = "'" + $CallsFile.Replace("'", "''") + "'"
         $stub = @"
@@ -46,6 +47,7 @@ function Invoke-RestMethod(`$Method, `$Uri, `$ContentType, `$TimeoutSec, `$Body)
     if (`$$Fail) { throw 'No connection.' }
     ''
 }
+function Start-Process(`$FilePath) { "Start-Process `$FilePath" }
 "@
         $encodedCommand = [Convert]::ToBase64String(
             [Text.Encoding]::Unicode.GetBytes("$stub`n& {`n$Script`n} 3>&1 | ForEach-Object { `"`$_`" }")
@@ -104,8 +106,8 @@ Describe "foundry.ps1" {
     }
 
     It "launches the Copilot session through Windows Terminal (<Case>)" -TestCases @(
-        @{ Case = "launched report saved"; Fail = $false }
-        @{ Case = "launched report fails"; Fail = $true }
+        @{ Case = "dashboard started, launched report saved"; Dashboard = $true; Fail = $false }
+        @{ Case = "no dashboard, launched report fails"; Dashboard = $false; Fail = $true }
     ) {
         # TestDrive is shared by every test in this Describe block.
         $testFolder = Join-Path $TestDrive ([guid]::NewGuid())
@@ -118,7 +120,8 @@ Describe "foundry.ps1" {
         $callsAtCopilotFile = Join-Path $testFolder "rest_calls_at_copilot.jsonl"
 
         [void](New-Item -ItemType Directory -Path $callerPath, $foundryPath, $stubDirectory)
-        Copy-Item -LiteralPath $script:launcher -Destination $foundryPath
+        Copy-Item -LiteralPath $script:launcher, (Join-Path (Split-Path $script:launcher -Parent) "dashboard.js") `
+            -Destination $foundryPath
         Copy-Item -LiteralPath (Join-Path (Split-Path $script:launcher -Parent) "collector") -Destination $foundryPath `
             -Recurse
         [IO.File]::WriteAllLines((Join-Path $stubDirectory "copilot.ps1"), @(
@@ -150,12 +153,25 @@ Describe "foundry.ps1" {
         $terminalArgs[0..5] | Should -BeExactly @("-w", "new", "pwsh", "-NoProfile", "-NoExit", "-EncodedCommand")
 
         $childCommand = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($terminalArgs[6]))
-        $childOutput = @(Invoke-WithRestStub $childCommand $callsFile $Fail $stubDirectory)
+        $childPath = $stubDirectory
+        if ($Dashboard) {
+            # The preload moves the dashboard to a free port, so the test never binds 4317. NODE_OPTIONS treats a
+            # backslash inside quotes as an escape.
+            $preloadPath = (Join-Path $PSScriptRoot "listen_preload.js").Replace("\", "\\")
+            $nodeOptions = "--require `"$preloadPath`""
+            $childCommand = "`$env:FOUNDRY_TEST_PORT = '0'; `$env:NODE_OPTIONS = '$($nodeOptions.Replace("'", "''"))'" +
+            "`n$childCommand"
+            $childPath += ";" + (Split-Path (Get-Command node.exe -CommandType Application).Source)
+        }
+
+        $childOutput = @(Invoke-WithRestStub $childCommand $callsFile $Fail $childPath)
         $calls = Read-RestCallLog $callsFile
         $calls | Should -HaveCount 1
         Assert-StatusReport $calls[0] "launched"
         Get-Content -LiteralPath $callsAtCopilotFile -Raw | Should -BeExactly (Get-Content -LiteralPath $callsFile -Raw)
         @($childOutput -match "Cannot report Foundry status:") | Should -HaveCount ([int]$Fail)
+        @($childOutput -match "^Cannot start the Foundry dashboard: ") | Should -HaveCount ([int]!$Dashboard)
+        @($childOutput -ceq "Start-Process http://127.0.0.1:4317/status") | Should -HaveCount ([int]$Dashboard)
 
         $copilotArgs = @(Get-Content -LiteralPath $stubArgsFile -Raw | ConvertFrom-Json)
         $copilotArgs | Should -HaveCount 13
