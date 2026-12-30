@@ -53,9 +53,11 @@ replaced below.
 
 launched: already written by the launcher
 selecting: choosing the issue and pulling its details and dependencies
-planning: reproducing, researching and drafting the plan
+planning: reproducing, researching and drafting the plan, including revising the issue after a plan rejection
 plan-review: every plan review run, including after edits
 plan-approval: presenting the plan and waiting for acceptance
+plan-rejected: as soon as the user rejects the plan, which does not end the work; keep this stage while answering
+questions until the user asks for a change or ends the work
 implementing: branch setup and code changes, including requested changes
 validating: running tests, verifying the fix and committing
 code-review: each required repository code review except the empty-branch probe; return to the active stage afterward
@@ -64,7 +66,7 @@ pr-raised: immediately after gh pr create or before checks on a continued PR; fi
 awaiting-merge: handing off and waiting for merge, not monitor registration
 post-merge: syncing, re-verifying and cleanup, including the cleanup confirmation wait
 completed: after cleanup
-stopped: <reason> on any early exit, including no issue, rejection, abandonment or PR closed unmerged
+stopped: <reason> on any early exit, including no issue, abandonment or PR closed unmerged
 
 If any report fails, pause issue work and use ask_user to show the error and offer retry or stop.
 Resume only after the retried report succeeds. On stop, cancel this run's active monitor by ID if present and end work.
