@@ -37,13 +37,16 @@ try { $null = Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:4317/update'
 
     # Runs a script in a child shell whose Invoke-RestMethod records each call instead of sending it and whose
     # Start-Process prints its target instead of opening it, so tests never reach a real dashboard or browser.
-    # Warnings are returned with the output.
+    # Each call also records whether a test dashboard had marked itself ready. Warnings are returned with the output.
     function Invoke-WithRestStub($Script, $CallsFile, [bool]$Fail = $false, $Path = $env:PATH) {
         $callsLiteral = "'" + $CallsFile.Replace("'", "''") + "'"
         $stub = @"
 function Invoke-RestMethod(`$Method, `$Uri, `$ContentType, `$TimeoutSec, `$Body) {
-    [ordered]@{ Method = `$Method; Uri = `$Uri; ContentType = `$ContentType; TimeoutSec = `$TimeoutSec; Body = `$Body } |
-        ConvertTo-Json -Compress | Add-Content -LiteralPath $callsLiteral -Encoding utf8
+    `$ready = [bool]`$env:FOUNDRY_TEST_READY_FILE -and (Test-Path -LiteralPath `$env:FOUNDRY_TEST_READY_FILE)
+    [ordered]@{
+        Body = `$Body; ContentType = `$ContentType; DashboardReady = `$ready; Method = `$Method; TimeoutSec = `$TimeoutSec
+        Uri = `$Uri
+    } | ConvertTo-Json -Compress | Add-Content -LiteralPath $callsLiteral -Encoding utf8
     if (`$$Fail) { throw 'No connection.' }
     ''
 }
@@ -155,12 +158,17 @@ Describe "foundry.ps1" {
         $childCommand = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($terminalArgs[6]))
         $childPath = $stubDirectory
         if ($Dashboard) {
-            # The preload moves the dashboard to a free port, so the test never binds 4317. NODE_OPTIONS treats a
-            # backslash inside quotes as an escape.
+            # The preload moves the dashboard to a free port, so the test never binds 4317, and creates the ready file
+            # once it listens. NODE_OPTIONS treats a backslash inside quotes as an escape.
             $preloadPath = (Join-Path $PSScriptRoot "listen_preload.js").Replace("\", "\\")
             $nodeOptions = "--require `"$preloadPath`""
-            $childCommand = "`$env:FOUNDRY_TEST_PORT = '0'; `$env:NODE_OPTIONS = '$($nodeOptions.Replace("'", "''"))'" +
-            "`n$childCommand"
+            $readyFile = Join-Path $testFolder "dashboard_ready"
+            $childCommand = @(
+                "`$env:FOUNDRY_TEST_PORT = '0'"
+                "`$env:FOUNDRY_TEST_READY_FILE = '$($readyFile.Replace("'", "''"))'"
+                "`$env:NODE_OPTIONS = '$($nodeOptions.Replace("'", "''"))'"
+                $childCommand
+            ) -join "`n"
             $childPath += ";" + (Split-Path (Get-Command node.exe -CommandType Application).Source)
         }
 
@@ -168,6 +176,7 @@ Describe "foundry.ps1" {
         $calls = Read-RestCallLog $callsFile
         $calls | Should -HaveCount 1
         Assert-StatusReport $calls[0] "launched"
+        $calls[0].DashboardReady | Should -Be $Dashboard
         Get-Content -LiteralPath $callsAtCopilotFile -Raw | Should -BeExactly (Get-Content -LiteralPath $callsFile -Raw)
         @($childOutput -match "Cannot report Foundry status:") | Should -HaveCount ([int]$Fail)
         @($childOutput -match "^Cannot start the Foundry dashboard: ") | Should -HaveCount ([int]!$Dashboard)
