@@ -26,6 +26,7 @@ Describe "foundry.ps1" {
     BeforeEach {
         $script:botEmail = "123+foundry-test[bot]@users.noreply.github.com"
         $script:botName = "foundry-test[bot]"
+        $script:mockHelperCalls = [Collections.Generic.List[object]]::new()
         $script:mockHelperExitCode = 0
         $script:mockHelperLines = @("name: $script:botName", "email: $script:botEmail")
         $script:mockStatusPaths = [Collections.Generic.List[string]]::new()
@@ -39,6 +40,7 @@ Describe "foundry.ps1" {
             [IO.File]::WriteAllText($mockStatusFile, $Value)
         }
         Mock pwsh {
+            $mockHelperCalls.Add(@($args))
             $global:LASTEXITCODE = $mockHelperExitCode
             $mockHelperLines
         }
@@ -76,9 +78,12 @@ Describe "foundry.ps1" {
         $sessionId | Should -Match "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
         Get-Status | Should -BeExactly "launched"
         $script:mockStatusPaths | Should -HaveCount 1
-        $script:mockStatusPaths[0] | Should -BeLikeExactly "*\tmp\foundry_status.txt"
+        $script:mockStatusPaths[0] | Should -BeExactly (Join-Path $foundryPath "tmp\foundry_status.txt")
 
         Should -Invoke pwsh -Times 1 -Exactly
+        $script:mockHelperCalls[0] | Should -BeExactly @(
+            "-NoProfile", "-NonInteractive", "-File", (Join-Path $foundryPath "foundry_app.ps1"), $callerPath
+        )
         Should -Invoke wt.exe -Times 1 -Exactly
         $terminalArgs = $script:mockWtCalls[0]
         $terminalArgs | Should -HaveCount 7
