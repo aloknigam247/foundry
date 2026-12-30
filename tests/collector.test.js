@@ -40,8 +40,10 @@ function writePlan(issue, session, body = "Step one.") {
     const text =
         `---\nrepo: owner/name\nissue: "${title.replaceAll('"', '\\"')} #${issue}"\ntype: feat\nsession: ${session}\n` +
         `---\n\n# Made-up plan\n\n${body}\n`;
+
     mkdirSync(join(project, "tmp"), { recursive: true });
     writeFileSync(join(project, "tmp", `fix-issue-${issue}-plan.md`), text);
+
     return text;
 }
 
@@ -60,11 +62,12 @@ function chat(sessionId, timestamp, prompt) {
     return { cwd: project, prompt, sessionId, timestamp };
 }
 
-function start(event, configHome = config) {
+function startCollector(event, configHome = config) {
     const env = { ...process.env, COPILOT_PROJECT_DIR: project, XDG_CONFIG_HOME: configHome };
     if (configHome === null) {
         delete env.XDG_CONFIG_HOME;
     }
+
     return Bun.spawn([process.execPath, join(plugin, "collector.js")], {
         cwd: root,
         env,
@@ -74,17 +77,19 @@ function start(event, configHome = config) {
     });
 }
 
-async function finish(child) {
+async function expectQuietExit(child) {
     const [exitCode, stdout, stderr] = await Promise.all([
         child.exited,
         new Response(child.stdout).text(),
         new Response(child.stderr).text(),
     ]);
+
     expect({ exitCode, stderr, stdout }).toEqual({ exitCode: 0, stderr: "", stdout: "" });
 }
 
 async function run(event, configHome) {
-    await finish(start(event, configHome));
+    const collector = startCollector(event, configHome);
+    await expectQuietExit(collector);
 }
 
 function rows(sql) {
@@ -191,19 +196,21 @@ test("skips Copilot notification prompts", async () => {
 
 test("saves both sessions after waiting for another writer", async () => {
     const plans = { s1: writePlan(7, "s1"), s2: writePlan(8, "s2") };
-    const holder = new Database(database);
+
     // COMMIT must wait while a starting child briefly reads the schema.
-    holder.run("PRAGMA busy_timeout = 10000");
-    holder.run("BEGIN IMMEDIATE");
-    const children = [start(answer("s1", 1000, "one")), start(answer("s2", 1000, "two"))];
+    const lockHolder = new Database(database);
+    lockHolder.run("PRAGMA busy_timeout = 10000");
+    lockHolder.run("BEGIN IMMEDIATE");
+
+    const children = [startCollector(answer("s1", 1000, "one")), startCollector(answer("s2", 1000, "two"))];
     try {
         await Bun.sleep(6000);
         expect(children.map(child => child.exitCode)).toEqual([null, null]);
     } finally {
-        holder.run("COMMIT");
-        holder.close();
+        lockHolder.run("COMMIT");
+        lockHolder.close();
     }
-    await Promise.all(children.map(finish));
+    await Promise.all(children.map(expectQuietExit));
 
     expect(
         rows("SELECT v.session, r.issue, v.text FROM versions v JOIN runs r ON r.id = v.run ORDER BY v.session"),
@@ -270,9 +277,11 @@ test("exits quietly when the log cannot be written either", async () => {
 test("rolls back the plan version when the message cannot be saved", async () => {
     writePlan(7, "s1");
     await run(answer("s1", 1000, "accept"));
+
     const db = new Database(database);
     db.run("CREATE TRIGGER fail BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'made-up failure'); END");
     db.close();
+
     writePlan(7, "s1", "Changed before a failed save.");
     await run(answer("s1", 2000, "accept again"));
 
@@ -284,6 +293,7 @@ test("rolls back the plan version when the message cannot be saved", async () =>
 test("runs the collector through the plugin's hook commands", async () => {
     const { hooks } = JSON.parse(readFileSync(join(plugin, "hooks.json"), "utf8"));
     const pluginRoot = join(root, "plug in");
+
     expect(JSON.parse(readFileSync(join(plugin, "plugin.json"), "utf8")).name).toBe("collector");
     expect(Object.keys(hooks).sort()).toEqual(["postToolUse", "userPromptSubmitted"]);
     expect(hooks.postToolUse.map(hook => [hook.type, hook.matcher])).toEqual([["command", "ask_user"]]);
@@ -291,22 +301,23 @@ test("runs the collector through the plugin's hook commands", async () => {
 
     cpSync(plugin, pluginRoot, { recursive: true });
     writePlan(7, "s1");
+
     const events = { postToolUse: answer("s1", 1000, "accept"), userPromptSubmitted: chat("s1", 2000, "Made-up chat") };
-    for (const name of ["postToolUse", "userPromptSubmitted"]) {
-        await finish(
-            Bun.spawn(["pwsh", "-NoProfile", "-NoLogo", "-Command", hooks[name][0].powershell], {
-                cwd: pluginRoot,
-                env: {
-                    ...process.env,
-                    COPILOT_PLUGIN_ROOT: pluginRoot,
-                    COPILOT_PROJECT_DIR: project,
-                    XDG_CONFIG_HOME: config,
-                },
-                stderr: "pipe",
-                stdin: new Response(JSON.stringify(events[name])),
-                stdout: "pipe",
-            }),
-        );
+    for (const hookName of ["postToolUse", "userPromptSubmitted"]) {
+        const command = hooks[hookName][0].powershell;
+        const child = Bun.spawn(["pwsh", "-NoProfile", "-NoLogo", "-Command", command], {
+            cwd: pluginRoot,
+            env: {
+                ...process.env,
+                COPILOT_PLUGIN_ROOT: pluginRoot,
+                COPILOT_PROJECT_DIR: project,
+                XDG_CONFIG_HOME: config,
+            },
+            stderr: "pipe",
+            stdin: new Response(JSON.stringify(events[hookName])),
+            stdout: "pipe",
+        });
+        await expectQuietExit(child);
     }
 
     expect(messages().map(message => message.text)).toEqual(["accept", "Made-up chat"]);

@@ -10,15 +10,15 @@ const { after, before, test } = require("node:test");
 const children = [];
 const host = "127.0.0.1";
 const methodNotAllowed = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close\r\n\r\n";
-const open = "#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n";
-const dir = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
-const ghCalls = join(dir, "gh_calls.jsonl");
-const ghResult = join(dir, "gh.json");
-const statusFile = join(dir, "tmp", "foundry_status.txt");
+const openIssues = "#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n";
+const testFolder = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
+const ghCalls = join(testFolder, "gh_calls.jsonl");
+const ghResult = join(testFolder, "gh.json");
+const statusFile = join(testFolder, "tmp", "foundry_status.txt");
 let port;
 
-function start(listenPort) {
-    const child = fork(join(dir, "dashboard.js"), {
+function startDashboard(listenPort) {
+    const child = fork(join(testFolder, "dashboard.js"), {
         env: {
             ...process.env,
             FOUNDRY_TEST_GH: ghResult,
@@ -28,10 +28,12 @@ function start(listenPort) {
         execArgv: ["--require", join(__dirname, "listen_preload.js"), "--require", join(__dirname, "gh_preload.js")],
         stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
+
     child.stderrText = "";
     child.stderr.setEncoding("utf8").on("data", text => {
         child.stderrText += text;
     });
+
     children.push(child);
     return child;
 }
@@ -40,11 +42,12 @@ function get(path = "/", method = "GET") {
     return fetch(`http://${host}:${port}${path}`, { method });
 }
 
-function gh(result) {
-    writeFileSync(ghResult, JSON.stringify(typeof result === "string" ? { stdout: result } : result));
+function mockGh(result) {
+    const commandResult = typeof result === "string" ? { stdout: result } : result;
+    writeFileSync(ghResult, JSON.stringify(commandResult));
 }
 
-function raw(request) {
+function sendRawRequest(request) {
     return new Promise((resolve, reject) => {
         const chunks = [];
         const socket = connect(port, host, () => socket.write(request));
@@ -62,10 +65,11 @@ async function expectStatus(code, body) {
 }
 
 before(async () => {
-    copyFileSync(join(__dirname, "..", "dashboard.js"), join(dir, "dashboard.js"));
-    mkdirSync(join(dir, "tmp"));
-    gh(open);
-    const child = start(0);
+    copyFileSync(join(__dirname, "..", "dashboard.js"), join(testFolder, "dashboard.js"));
+    mkdirSync(join(testFolder, "tmp"));
+    mockGh(openIssues);
+
+    const child = startDashboard(0);
     [{ port }] = await Promise.race([
         once(child, "message"),
         once(child, "exit").then(([code]) => Promise.reject(new Error(`Dashboard exited with ${code}`))),
@@ -81,11 +85,12 @@ after(async () => {
             return closed;
         }),
     );
-    rmSync(dir, { force: true, recursive: true });
+
+    rmSync(testFolder, { force: true, recursive: true });
 });
 
 test("status reloads from the status file", async () => {
-    gh("");
+    mockGh("");
     writeFileSync(statusFile, "#7 Ünïcode ✓ | planning");
     const response = await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
     assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
@@ -110,7 +115,7 @@ test("status reloads from the status file", async () => {
 });
 
 test("current shows the active issue's latest stage and backlog the other open issues", async () => {
-    gh(open);
+    mockGh(openIssues);
     rmSync(ghCalls, { force: true });
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | selecting");
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | selecting\n\nBacklog\n#5 Five\n#8 Eight");
@@ -118,7 +123,7 @@ test("current shows the active issue's latest stage and backlog the other open i
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 
-    const call = {
+    const expectedCall = {
         args: [
             "api",
             "--paginate",
@@ -129,15 +134,13 @@ test("current shows the active issue's latest stage and backlog the other open i
         file: "gh",
         options: { timeout: 10000 },
     };
-    const calls = readFileSync(ghCalls, "utf8").trim().split("\n");
-    assert.deepEqual(
-        calls.map(line => JSON.parse(line)),
-        [call, call],
-    );
+    const callLines = readFileSync(ghCalls, "utf8").trim().split("\n");
+    const actualCalls = callLines.map(line => JSON.parse(line));
+    assert.deepEqual(actualCalls, [expectedCall, expectedCall]);
 });
 
 test("without an active issue every open issue is in the backlog", async () => {
-    gh(open);
+    mockGh(openIssues);
     const expected = "Current\nNo active issue\n\nBacklog\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight";
     rmSync(statusFile, { force: true });
     await expectStatus(200, expected);
@@ -155,7 +158,7 @@ test("without an active issue every open issue is in the backlog", async () => {
 });
 
 test("backlog drops only the active issue number and keeps gh's order", async () => {
-    gh("#1 One\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n#70 Seventy\n#120 Late\n");
+    mockGh("#1 One\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n#70 Seventy\n#120 Late\n");
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
     await expectStatus(
         200,
@@ -164,35 +167,35 @@ test("backlog drops only the active issue number and keeps gh's order", async ()
 });
 
 test("backlog shows a newly opened issue on the next reload", async () => {
-    gh("#7 Ünïcode | ✓\n");
+    mockGh("#7 Ünïcode | ✓\n");
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog");
 
-    gh("#7 Ünïcode | ✓\n#9 Nine\n");
+    mockGh("#7 Ünïcode | ✓\n#9 Nine\n");
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog\n#9 Nine");
 });
 
 test("a failed page shows an error instead of a partial backlog", async () => {
-    gh({ code: 1, stderr: "gh: Server Error (HTTP 502)\n", stdout: '#5 Five\n{"message":"Server Error"}' });
+    mockGh({ code: 1, stderr: "gh: Server Error (HTTP 502)\n", stdout: '#5 Five\n{"message":"Server Error"}' });
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
     await expectStatus(
         200,
         "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: gh: Server Error (HTTP 502)",
     );
 
-    gh(open);
+    mockGh(openIssues);
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 });
 
 test("a missing or timed-out gh shows the Node error", async () => {
-    gh({ code: 1, message: "spawn gh ENOENT" });
+    mockGh({ code: 1, message: "spawn gh ENOENT" });
     writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
     await expectStatus(
         200,
         "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: spawn gh ENOENT",
     );
 
-    gh({ code: 1, message: "Command failed: gh api\n", stdout: "#5 Five\n" });
+    mockGh({ code: 1, message: "Command failed: gh api\n", stdout: "#5 Five\n" });
     await expectStatus(
         200,
         "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: Command failed: gh api",
@@ -203,24 +206,26 @@ test("HTTP methods and paths", async () => {
     assert.equal((await get()).status, 200);
     assert.equal((await get("/", "HEAD")).status, 200);
     assert.equal((await get("/x")).status, 404);
+
     const post = await get("/", "POST");
     assert.equal(post.status, 405);
     assert.equal(post.headers.get("allow"), "GET, HEAD");
 
-    const head = await raw(`HEAD / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    const head = await sendRawRequest(`HEAD / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
     assert.match(head, /^HTTP\/1\.1 200 OK\r\n/);
     assert.equal(head.slice(head.indexOf("\r\n\r\n") + 4), "");
 });
 
 test("unrecognized methods and CONNECT get 405", async () => {
-    assert.equal(await raw(`BREW / HTTP/1.1\r\nHost: ${host}\r\n\r\n`), methodNotAllowed);
-    assert.equal(await raw("CONNECT host:1 HTTP/1.1\r\nHost: host:1\r\n\r\n"), methodNotAllowed);
+    assert.equal(await sendRawRequest(`BREW / HTTP/1.1\r\nHost: ${host}\r\n\r\n`), methodNotAllowed);
+    assert.equal(await sendRawRequest("CONNECT host:1 HTTP/1.1\r\nHost: host:1\r\n\r\n"), methodNotAllowed);
 });
 
 test("a second dashboard on the same port exits with code 1", { timeout: 10_000 }, async () => {
-    const second = start(port);
-    const [code] = await once(second, "close");
+    const secondDashboard = startDashboard(port);
+    const [code] = await once(secondDashboard, "close");
+
     assert.equal(code, 1);
-    assert.match(second.stderrText, /^Dashboard failed: listen EADDRINUSE/);
+    assert.match(secondDashboard.stderrText, /^Dashboard failed: listen EADDRINUSE/);
     assert.equal((await get()).status, 200);
 });
