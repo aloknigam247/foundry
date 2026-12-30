@@ -33,8 +33,8 @@ From the target repository or one of its linked worktrees, using your Foundry ch
 pwsh -NoProfile -File "D:\foundry\foundry.ps1"
 ```
 
-Run one issue at a time. If the launcher cannot write `tmp\foundry_status.txt`, it stops before opening Windows
-Terminal. It prints the Copilot session ID after dispatch, not after the issue workflow or PR completes.
+Run one issue at a time. The launcher prints the Copilot session ID after dispatch, not after the issue workflow or PR
+completes.
 Approve the plan and fix directly in the session and review the PR on GitHub.
 
 Each issue is implemented and built only in its own worktree under the primary checkout's `.worktree`, even when you
@@ -57,8 +57,10 @@ in the same folder and never interrupt the session. `quality.db` holds private r
 ### Recovery
 
 Resume with `copilot --resume <session-id> --plugin-dir "D:\foundry\collector"` from the intended worktree; without
-`--plugin-dir` the resumed session saves no plans or answers. Each operation uses the active worktree's current
-`origin`. Switching worktrees or changing `origin` can redirect the next operation to a different repository.
+`--plugin-dir` the resumed session saves no plans or answers. A resumed session reports its stage only while a
+dashboard is listening; start one as described under [Current status](#current-status) to see it. Each operation uses
+the active worktree's current `origin`. Switching worktrees or changing `origin` can redirect the next operation to a
+different repository.
 To check the destination and bot identity from that worktree:
 
 ```ps1
@@ -73,8 +75,8 @@ activity match the push actor to the exact branch and commit SHA, not just the c
 
 ## Current status
 
-With Node.js installed, Foundry starts the dashboard and opens it in your default browser. Reload to see the
-current issue and stage, and every other open `aloknigam247/foundry` issue, oldest first:
+With Node.js installed, Foundry starts the dashboard and opens http://127.0.0.1:4317/status in your default browser.
+Reload to see the current issue and stage, and every other open `aloknigam247/foundry` issue, oldest first:
 
 ```text
 Current
@@ -89,8 +91,15 @@ Current shows `No active issue` before an issue is selected and after a run comp
 `gh` sign-in. If `gh` fails or takes over 10 seconds, Backlog shows the error instead of the list.
 The server stops when Copilot exits, even if PowerShell stays open.
 
-If the dashboard cannot start, Foundry warns and still runs Copilot. If only the browser fails to open, visit
-http://127.0.0.1:4317/ manually.
+The dashboard is the only writer of `tmp\foundry_status.txt`. Foundry and its workers report each stage with
+`POST /update` and a JSON body: a required `stage` and, once an issue is selected, `issue` as `#<number> <title>`,
+such as `{"issue":"#13 Example title","stage":"planning"}`. The dashboard saves the update before answering 204. It
+answers 400 to an invalid update and 500 to a failed save, and keeps the last saved status in both cases. A report that
+fails or gets no answer within 5 seconds only warns, and the work continues. The launcher reports a failed preflight
+or Windows Terminal launch only to a dashboard that is already running.
+
+If the dashboard cannot start, Foundry warns and still runs Copilot, and reports warn unless another dashboard is
+listening. If only the browser fails to open, visit http://127.0.0.1:4317/status manually.
 
 For a dashboard that stays available between sessions, run this in the launcher checkout:
 
