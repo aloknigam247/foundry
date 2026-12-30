@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { fork } = require("node:child_process");
 const { once } = require("node:events");
-const { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { connect } = require("node:net");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -11,10 +11,27 @@ const children = [];
 const host = "127.0.0.1";
 const methodNotAllowed = "HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nConnection: close\r\n\r\n";
 const openIssues = "#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n";
+const stages = [
+    "awaiting-merge",
+    "code-review",
+    "completed",
+    "fix-approval",
+    "implementing",
+    "launched",
+    "plan-approval",
+    "plan-rejected",
+    "plan-review",
+    "planning",
+    "post-merge",
+    "pr-raised",
+    "selecting",
+    "validating",
+];
 const testFolder = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
 const ghCalls = join(testFolder, "gh_calls.jsonl");
 const ghResult = join(testFolder, "gh.json");
-const statusFile = join(testFolder, "tmp", "foundry_status.txt");
+const statusFolder = join(testFolder, "tmp");
+const statusFile = join(statusFolder, "foundry_status.txt");
 let port;
 
 function startDashboard(listenPort) {
@@ -38,13 +55,25 @@ function startDashboard(listenPort) {
     return child;
 }
 
-function get(path = "/", method = "GET") {
+function get(path = "/status", method = "GET") {
     return fetch(`http://${host}:${port}${path}`, { method });
 }
 
 function mockGh(result) {
     const commandResult = typeof result === "string" ? { stdout: result } : result;
     writeFileSync(ghResult, JSON.stringify(commandResult));
+}
+
+// Sends an object as JSON, or a string as the raw body.
+function update(body) {
+    const text = typeof body === "string" ? body : JSON.stringify(body);
+    return fetch(`http://${host}:${port}/update`, { body: text, method: "POST" });
+}
+
+async function expectUpdate(body, code, text = "") {
+    const response = await update(body);
+    assert.equal(response.status, code, JSON.stringify(body));
+    assert.equal(await response.text(), text);
 }
 
 function sendRawRequest(request) {
@@ -66,7 +95,7 @@ async function expectStatus(code, body) {
 
 before(async () => {
     copyFileSync(join(__dirname, "..", "dashboard.js"), join(testFolder, "dashboard.js"));
-    mkdirSync(join(testFolder, "tmp"));
+    mkdirSync(statusFolder);
     mockGh(openIssues);
 
     const child = startDashboard(0);
@@ -202,16 +231,128 @@ test("a missing or timed-out gh shows the Node error", async () => {
     );
 });
 
+test("updates create the status file and reload shows the latest stage", async () => {
+    mockGh(openIssues);
+    rmSync(statusFolder, { force: true, recursive: true });
+    const issue = "#7 Ünïcode | ✓";
+
+    await expectUpdate({ stage: "launched" }, 204);
+    assert.equal(readFileSync(statusFile, "utf8"), "launched");
+    await expectUpdate({ stage: "selecting" }, 204);
+    assert.equal(readFileSync(statusFile, "utf8"), "selecting");
+
+    for (const stage of ["selecting", "plan-approval", "plan-rejected", "planning", "plan-approval"]) {
+        await expectUpdate({ issue, stage }, 204);
+        assert.equal(readFileSync(statusFile, "utf8"), `${issue} | ${stage}`);
+    }
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
+});
+
+test("every stage is accepted with and without an issue", async () => {
+    for (const stage of [...stages, "stopped: plan | rejected"]) {
+        await expectUpdate({ stage }, 204);
+        assert.equal(readFileSync(statusFile, "utf8"), stage);
+
+        await expectUpdate({ issue: "#7 Ünïcode | ✓", stage }, 204);
+        assert.equal(readFileSync(statusFile, "utf8"), `#7 Ünïcode | ✓ | ${stage}`);
+    }
+});
+
+test("invalid updates and page writes leave the status unchanged", async () => {
+    mockGh(openIssues);
+    const saved = "#7 Ünïcode | ✓ | planning";
+    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "planning" }, 204);
+
+    for (const body of [
+        {},
+        { issue: "#7 Ünïcode | ✓" },
+        { stage: 7 },
+        { issue: 7, stage: "planning" },
+        { issue: null, stage: "planning" },
+        "null",
+        "[]",
+        '"planning"',
+        "planning",
+        "",
+        { issue: "", stage: "planning" },
+        { issue: "7 Title", stage: "planning" },
+        { issue: "#7", stage: "planning" },
+        { issue: "#7 Title", stage: "reviewing" },
+        { stage: "selecting\nplanning" },
+        { stage: "planning\r\n" },
+        { issue: "#7 Title\nplanning", stage: "planning" },
+        { stage: "stopped: " },
+    ]) {
+        await expectUpdate(body, 400, "Invalid Foundry status.");
+    }
+
+    const pageWrite = await get("/status", "POST");
+    assert.equal(pageWrite.status, 405);
+    assert.equal(pageWrite.headers.get("allow"), "GET, HEAD");
+    assert.equal((await get("/update")).status, 404);
+    assert.equal((await get("/")).status, 404);
+
+    assert.equal(readFileSync(statusFile, "utf8"), saved);
+    await expectStatus(200, `Current\n${saved}\n\nBacklog\n#5 Five\n#8 Eight`);
+});
+
+test("an update split inside a UTF-8 character is saved intact", async () => {
+    await expectUpdate({ stage: "selecting" }, 204);
+    const body = Buffer.from(JSON.stringify({ issue: "#7 Ünïcode | ✓", stage: "planning" }));
+    const split = body.indexOf(Buffer.from("Ü")) + 1;
+    const chunk = part => Buffer.concat([Buffer.from(`${part.length.toString(16)}\r\n`), part, Buffer.from("\r\n")]);
+
+    const response = await sendRawRequest(
+        Buffer.concat([
+            Buffer.from(
+                `POST /update HTTP/1.1\r\nHost: ${host}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n`,
+            ),
+            chunk(body.subarray(0, split)),
+            chunk(body.subarray(split)),
+            Buffer.from("0\r\n\r\n"),
+        ]),
+    );
+
+    assert.match(response, /^HTTP\/1\.1 204 No Content\r\n/);
+    assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | planning");
+});
+
+test("a failed save keeps the previous status", async () => {
+    mockGh(openIssues);
+    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "planning" }, 204);
+
+    chmodSync(statusFile, 0o444);
+    try {
+        await expectUpdate(
+            { issue: "#7 Ünïcode | ✓", stage: "implementing" },
+            500,
+            "Cannot save Foundry status: EPERM",
+        );
+        assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | planning");
+        await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
+    } finally {
+        chmodSync(statusFile, 0o666);
+    }
+
+    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "implementing" }, 204);
+    assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | implementing");
+});
+
 test("HTTP methods and paths", async () => {
     assert.equal((await get()).status, 200);
-    assert.equal((await get("/", "HEAD")).status, 200);
+    assert.equal((await get("/status", "HEAD")).status, 200);
     assert.equal((await get("/x")).status, 404);
 
-    const post = await get("/", "POST");
-    assert.equal(post.status, 405);
-    assert.equal(post.headers.get("allow"), "GET, HEAD");
+    await expectUpdate({ stage: "planning" }, 204);
+    const put = await fetch(`http://${host}:${port}/update`, {
+        body: JSON.stringify({ stage: "completed" }),
+        method: "PUT",
+    });
+    assert.equal(put.status, 405);
+    assert.equal(put.headers.get("allow"), "GET, HEAD");
+    assert.equal(readFileSync(statusFile, "utf8"), "planning");
 
-    const head = await sendRawRequest(`HEAD / HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
+    const head = await sendRawRequest(`HEAD /status HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
     assert.match(head, /^HTTP\/1\.1 200 OK\r\n/);
     assert.equal(head.slice(head.indexOf("\r\n\r\n") + 4), "");
 });
@@ -222,10 +363,14 @@ test("unrecognized methods and CONNECT get 405", async () => {
 });
 
 test("a second dashboard on the same port exits with code 1", { timeout: 10_000 }, async () => {
+    await expectUpdate({ stage: "planning" }, 204);
     const secondDashboard = startDashboard(port);
     const [code] = await once(secondDashboard, "close");
 
     assert.equal(code, 1);
     assert.match(secondDashboard.stderrText, /^Dashboard failed: listen EADDRINUSE/);
+    assert.equal(readFileSync(statusFile, "utf8"), "planning");
     assert.equal((await get()).status, 200);
+    await expectUpdate({ stage: "implementing" }, 204);
+    assert.equal(readFileSync(statusFile, "utf8"), "implementing");
 });

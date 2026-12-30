@@ -1,9 +1,10 @@
 const { execFile } = require("node:child_process");
-const { readFileSync } = require("node:fs");
+const { mkdirSync, readFileSync, renameSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
-const { join } = require("node:path");
+const { dirname, join } = require("node:path");
 
 const host = "127.0.0.1";
+const issuePattern = /^#\d+ .+$/;
 const openIssueArgs = [
     "api",
     "--paginate",
@@ -12,8 +13,26 @@ const openIssueArgs = [
     "repos/aloknigam247/foundry/issues?state=open&sort=created&direction=asc&per_page=100",
 ];
 const port = 4317;
+const stages = [
+    "awaiting-merge",
+    "code-review",
+    "completed",
+    "fix-approval",
+    "implementing",
+    "launched",
+    "plan-approval",
+    "plan-rejected",
+    "plan-review",
+    "planning",
+    "post-merge",
+    "pr-raised",
+    "selecting",
+    "validating",
+];
 let lastStatus = "";
+const stagePattern = new RegExp(`^(?:${stages.join("|")}|stopped: .+)$`);
 const statusFile = join(__dirname, "tmp", "foundry_status.txt");
+const temporaryStatusFile = `${statusFile}.tmp`;
 
 function sendDashboard(response, status) {
     // A stop reason can itself contain " | ", so the stage is not simply the text after the last separator.
@@ -36,10 +55,13 @@ function respond(request, response) {
     response.setHeader("Cache-Control", "no-store");
     response.setHeader("Content-Type", "text/plain; charset=utf-8");
 
+    if (request.method === "POST" && request.url === "/update") {
+        return saveStatus(request, response);
+    }
     if (request.method !== "GET" && request.method !== "HEAD") {
         return response.writeHead(405, { Allow: "GET, HEAD" }).end();
     }
-    if (request.url !== "/") {
+    if (request.url !== "/status") {
         return response.writeHead(404).end();
     }
 
@@ -54,6 +76,44 @@ function respond(request, response) {
     }
 
     sendDashboard(response, lastStatus);
+}
+
+// Returns the status line an update describes, or null when the update is invalid.
+function readUpdate(body) {
+    let update;
+    try {
+        update = JSON.parse(body);
+    } catch {
+        return null;
+    }
+
+    const { issue, stage } = update ?? {};
+    if (typeof stage !== "string" || !stagePattern.test(stage)) return null;
+    if (issue === undefined) return stage;
+    if (typeof issue !== "string" || !issuePattern.test(issue)) return null;
+    return `${issue} | ${stage}`;
+}
+
+function saveStatus(request, response) {
+    const chunks = [];
+    request.on("data", chunk => chunks.push(chunk));
+    request.on("end", () => {
+        const status = readUpdate(Buffer.concat(chunks).toString("utf8"));
+        if (status === null) {
+            return response.writeHead(400).end("Invalid Foundry status.");
+        }
+
+        // Saving through a temporary file keeps the previous status when a write fails.
+        try {
+            mkdirSync(dirname(statusFile), { recursive: true });
+            writeFileSync(temporaryStatusFile, status);
+            renameSync(temporaryStatusFile, statusFile);
+        } catch (error) {
+            return response.writeHead(500).end(`Cannot save Foundry status: ${error.code}`);
+        }
+
+        response.writeHead(204).end();
+    });
 }
 
 // CONNECT and unrecognized methods bypass Node's request handler.
@@ -73,4 +133,4 @@ server.on("error", error => {
     console.error(`Dashboard failed: ${error.message}`);
     process.exitCode = 1;
 });
-server.listen(port, host, () => console.log(`http://${host}:${port}/`));
+server.listen(port, host, () => console.log(`http://${host}:${port}/status`));
