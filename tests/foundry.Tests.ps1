@@ -110,6 +110,8 @@ Describe "foundry.ps1" {
             "reuse the worktree under that .worktree that already has its branch checked out;"
             "stop and explain without switching to in-place work."
             "the dedicated-worktree rule"
+            "plan-rejected: as soon as the user rejects the plan, which does not end the work; keep this stage while answering questions until the user asks for a change or ends the work"
+            "stopped: <reason> on any early exit, including no issue, abandonment or PR closed unmerged"
         ) | ForEach-Object { $singleLinePrompt | Should -Match ([regex]::Escape($_)) }
     }
 
