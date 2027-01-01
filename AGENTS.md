@@ -26,6 +26,21 @@ Do not add code, options or checks for:
 - remote access or a hosted version
 - backward compatibility with older versions of Foundry; change a script and its callers together
 
+## How careful to be
+
+Before adding a check, a fallback or protection, look up the part here. Do not add more than it needs.
+
+| Part | Who uses it | Care needed |
+|---|---|---|
+| Dashboard page | The user, at a glance | A wrong or missing line is fine. |
+| `tmp\foundry_status.json` | Only `dashboard.js` writes and reads it | It can be deleted at any time. Do not check its contents. |
+| `POST /update` | Only Foundry itself | Reject an unknown stage or a missing issue number. A lost report is fine. |
+| `config.json` | Written by the user | Say what is wrong and how to fix it. |
+| `quality.db` | The `collector` writes it | Saved plans and answers cannot be rebuilt. Never lose or overwrite them. |
+| App key, tokens, pushes and PRs | `foundry_app.ps1` | When in doubt, stop and explain. |
+
+Do not add an output, such as a second format, that only a test reads.
+
 ## Boundaries
 
 | Owner | Responsibility |
