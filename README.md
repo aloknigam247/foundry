@@ -92,17 +92,12 @@ for a number wins. Completed and stopped issues leave Current and appear in Back
 active issues, Current shows `No active issue`.
 
 `POST /update` takes a JSON body such as `{"issue":13,"stage":"planning"}`. It saves just that issue's stage in
-`tmp\foundry_status.json` without calling GitHub. A valid stage without an issue changes nothing. Updates return
-204 on success, 400 for invalid input or 500 on storage failure. A failed report or no answer within 5 seconds
-only warns; the work continues.
+`tmp\foundry_status.json` without calling GitHub. Updates return 204 on success, 400 for invalid input or 500 on
+storage failure. A failed report or no answer within 5 seconds only warns; the work continues.
 
 `GET /status` refreshes titles and open issues using your `gh` sign-in. If `gh` fails or takes over 10 seconds,
-the page uses the saved list and shows the error at the bottom. Before the first successful refresh, Current
-shows numbers and stages without titles, such as `#13 | planning`.
-
-Send `Accept: application/json` to `/status` to read `issues` keyed by number, including finished reports, and
-`error` (null on success). Each issue has `status`, `title` and `open`. Unknown titles and unreported stages are
-null. `open` is true only for issues in the last successful GitHub listing.
+the page uses the saved list, where a closed issue can still be in Backlog, and shows the error at the bottom.
+Before the first successful refresh, issues have no titles, such as `#13 | planning`.
 
 The server stops when Copilot exits, even if PowerShell stays open.
 

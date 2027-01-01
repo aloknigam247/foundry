@@ -5,32 +5,17 @@ $callerDirectory = (Get-Location).Path
 $helperPath = Join-Path $PSScriptRoot "foundry_app.ps1"
 $sessionId = [guid]::NewGuid().ToString()
 
-function Send-Status($Stage) {
-    try {
-        $body = ConvertTo-Json -Compress -InputObject @{ stage = $Stage }
-        $null = Invoke-RestMethod -Method Post -Uri $updateUrl -ContentType "application/json; charset=utf-8" `
-            -TimeoutSec 5 -Body $body
-    } catch {
-        Write-Warning "Cannot report Foundry status: $_"
-    }
+$preflightOutput = @(& pwsh -NoProfile -NonInteractive -File $helperPath $callerDirectory)
+$preflightExitCode = $LASTEXITCODE
+
+$emailLines = @($preflightOutput -cmatch '^email: \S+@\S+$')
+$nameLines = @($preflightOutput -cmatch '^name: \S+$')
+if ($preflightExitCode -ne 0 -or $emailLines.Count -ne 1 -or $nameLines.Count -ne 1) {
+    throw "Check the dotFoundry setup and the caller's origin."
 }
 
-try {
-    $preflightOutput = @(& pwsh -NoProfile -NonInteractive -File $helperPath $callerDirectory)
-    $preflightExitCode = $LASTEXITCODE
-
-    $emailLines = @($preflightOutput -cmatch '^email: \S+@\S+$')
-    $nameLines = @($preflightOutput -cmatch '^name: \S+$')
-    if ($preflightExitCode -ne 0 -or $emailLines.Count -ne 1 -or $nameLines.Count -ne 1) {
-        throw "Check the dotFoundry setup and the caller's origin."
-    }
-
-    $botEmail = $emailLines[0].Substring(7)
-    $botName = $nameLines[0].Substring(6)
-} catch {
-    Send-Status "stopped: dotFoundry preflight failed"
-    throw
-}
+$botEmail = $emailLines[0].Substring(7)
+$botName = $nameLines[0].Substring(6)
 
 $helperLiteral = "'" + $helperPath.Replace("'", "''") + "'"
 $prompt = @(
@@ -42,19 +27,17 @@ $prompt = @(
 
 $prompt += @"
 
-Your first action is to report selecting with this exact PowerShell command:
-try { `$null = Invoke-RestMethod -Method Post -Uri '$updateUrl' -ContentType 'application/json; charset=utf-8' -TimeoutSec 5 -Body (ConvertTo-Json -Compress @{ stage = 'selecting' }) } catch { Write-Warning ('Foundry status not saved: ' + `$_) }
-Reuse this command, changing only the hashtable entries. Before selection report just the stage.
-As soon as the work issue is selected, report selecting again with its numeric issue number, without quotes or title.
-For example, for issue 5 use @{ issue = 5; stage = 'selecting' }.
-Keep that issue number on every later report. Write each changed stage, including any stop reason, as a single-quoted
-here-string with one line between the delimiters and no escaped quotes.
+As soon as the work issue is selected, report selecting with this exact PowerShell command, where 5 stands for its
+number. Do not report anything before that:
+try { `$null = Invoke-RestMethod -Method Post -Uri '$updateUrl' -ContentType 'application/json; charset=utf-8' -TimeoutSec 5 -Body (ConvertTo-Json -Compress @{ issue = 5; stage = 'selecting' }) } catch { Write-Warning ('Foundry status not saved: ' + `$_) }
+Reuse this command, changing only the hashtable entries. Write the issue number without quotes or title and keep it on
+every later report. Write each changed stage, including any stop reason, as a single-quoted here-string with one line
+between the delimiters and no escaped quotes.
 Report before each stage's first action, including on re-entry, and before asking for approval.
 Never skip, answer, reorder or reroute an ask_user gate, except the branch-location question and slow-build fallback
 replaced below.
 
-launched: already reported when the session started
-selecting: choosing the issue and pulling its details and dependencies
+selecting: pulling the selected issue's details and dependencies
 planning: reproducing, researching and drafting the plan, including revising the issue after a plan rejection
 plan-review: every plan review run, including after edits
 plan-approval: presenting the plan and waiting for acceptance
@@ -68,7 +51,7 @@ pr-raised: immediately after gh pr create or before checks on a continued PR; fi
 awaiting-merge: handing off and waiting for merge, not monitor registration
 post-merge: syncing, re-verifying and cleanup, including the cleanup confirmation wait
 completed: after cleanup
-stopped: <reason> on any early exit, including no issue, abandonment or PR closed unmerged
+stopped: <reason> on any early exit after selection, including abandonment or PR closed unmerged
 
 A warning means the report was not saved; continue issue work without retrying, pausing, asking about it or writing
 the status file.
@@ -113,14 +96,12 @@ $directoryLiteral = "'" + $callerDirectory.Replace("'", "''") + "'"
 $pluginLiteral = "'" + (Join-Path $PSScriptRoot "collector").Replace("'", "''") + "'"
 $promptLiteral = "'" + $prompt.Replace("'", "''") + "'"
 $sessionLiteral = "'" + $sessionId + "'"
-$updateLiteral = "'" + $updateUrl + "'"
 
 $childCommand = "`$dashboardPath = $dashboardLiteral; " +
 "`$directory = $directoryLiteral; " +
 "`$sessionId = $sessionLiteral; " +
 "`$prompt = $promptLiteral; " +
 "`$pluginDirectory = $pluginLiteral; " +
-"`$updateUrl = $updateLiteral; " +
 @'
 & {
     function Stop-Dashboard($process) {
@@ -159,15 +140,6 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
             $dashboard = $null
         }
 
-        # Another dashboard may already be listening, so report even when this one did not start.
-        try {
-            $body = ConvertTo-Json -Compress -InputObject @{ stage = "launched" }
-            $null = Invoke-RestMethod -Method Post -Uri $updateUrl -ContentType "application/json; charset=utf-8" `
-                -TimeoutSec 5 -Body $body
-        } catch {
-            Write-Warning "Cannot report Foundry status: $_"
-        }
-
         if ($dashboard) {
             try {
                 Start-Process -FilePath $dashboardUrl -ErrorAction Stop
@@ -186,15 +158,10 @@ $childCommand = "`$dashboardPath = $dashboardLiteral; " +
 
 $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCommand))
 
-try {
-    wt.exe -w new pwsh -NoProfile -NoExit -EncodedCommand $encodedCommand | Out-Host
-    $dispatchExitCode = $LASTEXITCODE
-    if ($dispatchExitCode -ne 0) {
-        throw "Windows Terminal failed to launch the Copilot session (exit code $dispatchExitCode)."
-    }
-} catch {
-    Send-Status "stopped: Windows Terminal failed to launch"
-    throw
+wt.exe -w new pwsh -NoProfile -NoExit -EncodedCommand $encodedCommand | Out-Host
+$dispatchExitCode = $LASTEXITCODE
+if ($dispatchExitCode -ne 0) {
+    throw "Windows Terminal failed to launch the Copilot session (exit code $dispatchExitCode)."
 }
 
 Write-Output $sessionId
