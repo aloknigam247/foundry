@@ -205,6 +205,9 @@ Describe "foundry.ps1" {
             "plan-rejected: as soon as the user rejects the plan, which does not end the work; keep this stage while answering questions until the user asks for a change or ends the work"
             "stopped: <reason> on any early exit, including no issue, abandonment or PR closed unmerged"
             "launched: already reported when the session started"
+            "For example, for issue 5 use @{ issue = 5; stage = 'selecting' }."
+            "Copy this reporting command, numeric issue number, stage timings and failure rule into the merge-monitor prompt."
+            "Before reuse verify the same reporting command, issue number and reporting rules"
             "A warning means the report was not saved; continue issue work without retrying, pausing, asking about it or writing the status file."
             "Routine ticks preserve the current stage; report only actual transitions."
             "a monitor that writes the status file directly is incompatible"
@@ -217,14 +220,13 @@ Describe "foundry.ps1" {
         ($promptStages | Sort-Object) | Should -BeExactly (($script:stages + "stopped") | Sort-Object)
     }
 
-    It "sends the prompt's reporting command with here-string values (<Case>)" -TestCases @(
+    It "sends a numeric issue and a literal stage from the prompt (<Case>)" -TestCases @(
         @{ Case = "saved"; Fail = $false }
         @{ Case = "unavailable"; Fail = $true }
     ) {
         $callsFile = Join-Path $TestDrive "rest_calls_$([guid]::NewGuid()).jsonl"
-        $issue = "#7 Caf`u{00E9} `"it's`" | `u{2713}"
-        $stage = "stopped: user's `"reason`""
-        $entries = "@{ issue = @'`n$issue`n'@; stage = @'`n$stage`n'@ }"
+        $stage = "stopped: user's `"reason`" | Caf`u{00E9}"
+        $entries = "@{ issue = 5; stage = @'`n$stage`n'@ }"
         $command = $script:reportingCommand.Replace("@{ stage = 'selecting' }", $entries)
 
         $childOutput = @(Invoke-WithRestStub "$command`n'continued'" $callsFile $Fail)
@@ -235,7 +237,8 @@ Describe "foundry.ps1" {
         $calls = Read-RestCallLog $callsFile
         $calls | Should -HaveCount 1
         $body = $calls[0].Body | ConvertFrom-Json
-        $body.issue | Should -BeExactly $issue
+        $body.issue | Should -BeOfType [long]
+        $body.issue | Should -Be 5
         $body.stage | Should -BeExactly $stage
     }
 

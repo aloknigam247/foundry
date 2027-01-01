@@ -76,27 +76,35 @@ activity match the push actor to the exact branch and commit SHA, not just the c
 ## Current status
 
 With Node.js installed, Foundry starts the dashboard and opens http://127.0.0.1:4317/status in your default browser.
-Reload to see the current issue and stage, and every other open `aloknigam247/foundry` issue, oldest first:
+Reload to see active issues and the remaining open `aloknigam247/foundry` issues, ordered by issue number:
 
 ```text
 Current
 #9 feat(dashboard): show current work and open issues | plan-approval
+#13 feat(dashboard): accept status updates through a local API | planning
 
 Backlog
 #10 feat(dashboard): group open issues by repository
-#13 feat(dashboard): accept status updates through a local API
 ```
 
-Current shows `No active issue` before an issue is selected and after a run completes or stops. Backlog uses your own
-`gh` sign-in. If `gh` fails or takes over 10 seconds, Backlog shows the error instead of the list.
-The server stops when Copilot exits, even if PowerShell stays open.
+The dashboard tracks issue numbers, not sessions or repositories. Use it for Foundry issues only. The last report
+for a number wins. Completed and stopped issues leave Current and appear in Backlog only if still open. With no
+active issues, Current shows `No active issue`.
 
-The dashboard is the only writer of `tmp\foundry_status.txt`. Foundry and its workers report each stage with
-`POST /update` and a JSON body: a required `stage` and, once an issue is selected, `issue` as `#<number> <title>`,
-such as `{"issue":"#13 Example title","stage":"planning"}`. The dashboard saves the update before answering 204. It
-answers 400 to an invalid update and 500 to a failed save, and keeps the last saved status in both cases. A report that
-fails or gets no answer within 5 seconds only warns, and the work continues. The launcher reports a failed preflight
-or Windows Terminal launch only to a dashboard that is already running.
+`POST /update` takes a JSON body such as `{"issue":13,"stage":"planning"}`. It saves just that issue's stage in
+`tmp\foundry_status.json` without calling GitHub. A valid stage without an issue changes nothing. Updates return
+204 on success, 400 for invalid input or 500 on storage failure. A failed report or no answer within 5 seconds
+only warns; the work continues.
+
+`GET /status` refreshes titles and open issues using your `gh` sign-in. If `gh` fails or takes over 10 seconds,
+the page uses the saved list and shows the error at the bottom. Before the first successful refresh, Current
+shows numbers and stages without titles, such as `#13 | planning`.
+
+Send `Accept: application/json` to `/status` to read `issues` keyed by number, including finished reports, and
+`error` (null on success). Each issue has `status`, `title` and `open`. Unknown titles and unreported stages are
+null. `open` is true only for issues in the last successful GitHub listing.
+
+The server stops when Copilot exits, even if PowerShell stays open.
 
 If the dashboard cannot start, Foundry warns and still runs Copilot, and reports warn unless another dashboard is
 listening. If only the browser fails to open, visit http://127.0.0.1:4317/status manually.
