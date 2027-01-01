@@ -5,7 +5,7 @@ const { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, w
 const { connect } = require("node:net");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { after, before, test } = require("node:test");
+const { after, before, beforeEach, test } = require("node:test");
 
 const children = [];
 const host = "127.0.0.1";
@@ -31,7 +31,8 @@ const testFolder = mkdtempSync(join(tmpdir(), "foundry-dashboard-"));
 const ghCalls = join(testFolder, "gh_calls.jsonl");
 const ghResult = join(testFolder, "gh.json");
 const statusFolder = join(testFolder, "tmp");
-const statusFile = join(statusFolder, "foundry_status.txt");
+const statusFile = join(statusFolder, "foundry_status.json");
+let dashboard;
 let port;
 
 function startDashboard(listenPort) {
@@ -93,16 +94,43 @@ async function expectStatus(code, body) {
     return response;
 }
 
+function readSavedIssues() {
+    return JSON.parse(readFileSync(statusFile, "utf8"));
+}
+
+async function fetchDashboardJson() {
+    const response = await fetch(`http://${host}:${port}/status`, { headers: { Accept: "application/json" } });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+
+    return response.json();
+}
+
+async function launchDashboard() {
+    dashboard = startDashboard(0);
+    [{ port }] = await Promise.race([
+        once(dashboard, "message"),
+        once(dashboard, "exit").then(([code]) => Promise.reject(new Error(`Dashboard exited with ${code}`))),
+    ]);
+}
+
+async function restartDashboard() {
+    const closed = once(dashboard, "close");
+    dashboard.kill();
+    await closed;
+
+    await launchDashboard();
+}
+
 before(async () => {
     copyFileSync(join(__dirname, "..", "dashboard.js"), join(testFolder, "dashboard.js"));
     mkdirSync(statusFolder);
-    mockGh(openIssues);
+    await launchDashboard();
+});
 
-    const child = startDashboard(0);
-    [{ port }] = await Promise.race([
-        once(child, "message"),
-        once(child, "exit").then(([code]) => Promise.reject(new Error(`Dashboard exited with ${code}`))),
-    ]);
+beforeEach(() => {
+    rmSync(statusFile, { force: true });
+    mockGh(openIssues);
 });
 
 after(async () => {
@@ -118,38 +146,30 @@ after(async () => {
     rmSync(testFolder, { force: true, recursive: true });
 });
 
-test("status reloads from the status file", async () => {
-    mockGh("");
-    writeFileSync(statusFile, "#7 Ünïcode ✓ | planning");
-    const response = await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
-    assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
-    assert.equal(response.headers.get("cache-control"), "no-store");
-
-    writeFileSync(statusFile, "");
-    await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
-
-    rmSync(statusFile);
-    await expectStatus(200, "Current\nNo active issue\n\nBacklog");
-
-    writeFileSync(statusFile, "");
-    await expectStatus(200, "Current\nNo active issue\n\nBacklog");
-
-    rmSync(statusFile);
+test("unreadable and malformed issue lists are not overwritten", async () => {
     mkdirSync(statusFile);
     await expectStatus(500, "Cannot read Foundry status: EISDIR");
-
     rmSync(statusFile, { recursive: true });
-    writeFileSync(statusFile, "#7 Ünïcode ✓ | planning");
-    await expectStatus(200, "Current\n#7 Ünïcode ✓ | planning\n\nBacklog");
+
+    for (const invalidList of ["", "[]", "null", '{"5":null}', '{"5":{"open":true,"title":null,"status":null}}']) {
+        writeFileSync(statusFile, invalidList);
+
+        assert.equal((await get()).status, 500);
+        assert.equal((await update({ issue: 5, stage: "planning" })).status, 500);
+        assert.equal(readFileSync(statusFile, "utf8"), invalidList);
+    }
 });
 
 test("current shows the active issue's latest stage and backlog the other open issues", async () => {
     mockGh(openIssues);
     rmSync(ghCalls, { force: true });
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | selecting");
-    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | selecting\n\nBacklog\n#5 Five\n#8 Eight");
 
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
+    await expectUpdate({ issue: 7, stage: "selecting" }, 204);
+    const response = await expectStatus(200, "Current\n#7 Ünïcode | ✓ | selecting\n\nBacklog\n#5 Five\n#8 Eight");
+    assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
+    assert.equal(response.headers.get("cache-control"), "no-store");
+
+    await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 
     const expectedCall = {
@@ -174,21 +194,16 @@ test("without an active issue every open issue is in the backlog", async () => {
     rmSync(statusFile, { force: true });
     await expectStatus(200, expected);
 
-    for (const status of [
-        "launched",
-        "selecting",
-        "stopped: dotFoundry preflight failed",
-        "#7 Ünïcode | ✓ | completed",
-        "#7 Ünïcode | ✓ | stopped: plan | rejected",
-    ]) {
-        writeFileSync(statusFile, status);
+    for (const stage of ["completed", "stopped: plan | rejected"]) {
+        await expectUpdate({ issue: 7, stage }, 204);
         await expectStatus(200, expected);
+        assert.deepEqual((await fetchDashboardJson()).issues[7], { open: true, status: stage, title: "Ünïcode | ✓" });
     }
 });
 
 test("backlog drops only the active issue number and keeps gh's order", async () => {
     mockGh("#1 One\n#5 Five\n#7 Ünïcode | ✓\n#8 Eight\n#70 Seventy\n#120 Late\n");
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
+    await expectUpdate({ issue: 7, stage: "implementing" }, 204);
     await expectStatus(
         200,
         "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog\n#1 One\n#5 Five\n#8 Eight\n#70 Seventy\n#120 Late",
@@ -197,77 +212,179 @@ test("backlog drops only the active issue number and keeps gh's order", async ()
 
 test("backlog shows a newly opened issue on the next reload", async () => {
     mockGh("#7 Ünïcode | ✓\n");
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | implementing");
+    await expectUpdate({ issue: 7, stage: "implementing" }, 204);
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog");
 
     mockGh("#7 Ünïcode | ✓\n#9 Nine\n");
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | implementing\n\nBacklog\n#9 Nine");
 });
 
-test("a failed page shows an error instead of a partial backlog", async () => {
+test("a failed first fetch shows active numbers without titles or a partial backlog", async () => {
     mockGh({ code: 1, stderr: "gh: Server Error (HTTP 502)\n", stdout: '#5 Five\n{"message":"Server Error"}' });
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
+    await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
+    await expectUpdate({ issue: 8, stage: "completed" }, 204);
+    const savedStatus = readFileSync(statusFile, "utf8");
+
     await expectStatus(
         200,
-        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: gh: Server Error (HTTP 502)",
+        "Current\n#7 | plan-approval\n\nBacklog\n\nCannot load open issues: gh: Server Error (HTTP 502)",
     );
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh(openIssues);
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 });
 
-test("a missing or timed-out gh shows the Node error", async () => {
+test("a missing or timed-out gh keeps the latest reports and cached titles across restarts", async () => {
+    await expectUpdate({ issue: 7, stage: "planning" }, 204);
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
+    await restartDashboard();
+
+    await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
+    const pageWithError =
+        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight\n\nCannot load open issues: ";
+    const savedStatus = readFileSync(statusFile, "utf8");
+
     mockGh({ code: 1, message: "spawn gh ENOENT" });
-    writeFileSync(statusFile, "#7 Ünïcode | ✓ | plan-approval");
-    await expectStatus(
-        200,
-        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: spawn gh ENOENT",
-    );
+    await expectStatus(200, `${pageWithError}spawn gh ENOENT`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh({ code: 1, message: "Command failed: gh api\n", stdout: "#5 Five\n" });
-    await expectStatus(
-        200,
-        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\nCannot load open issues: Command failed: gh api",
-    );
+    await expectStatus(200, `${pageWithError}Command failed: gh api`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
+
+    mockGh("#5 Five\ninvalid\n");
+    await expectStatus(200, `${pageWithError}Invalid GitHub issue list`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
+
+    mockGh("#7 Renamed | stopped: example\n#9 Nine\n");
+    await expectStatus(200, "Current\n#7 Renamed | stopped: example | plan-approval\n\nBacklog\n#9 Nine");
+    mockGh("");
+    await expectStatus(200, "Current\n#7 Renamed | stopped: example | plan-approval\n\nBacklog");
 });
 
 test("updates create the status file and reload shows the latest stage", async () => {
     mockGh(openIssues);
     rmSync(statusFolder, { force: true, recursive: true });
-    const issue = "#7 Ünïcode | ✓";
-
     await expectUpdate({ stage: "launched" }, 204);
-    assert.equal(readFileSync(statusFile, "utf8"), "launched");
-    await expectUpdate({ stage: "selecting" }, 204);
-    assert.equal(readFileSync(statusFile, "utf8"), "selecting");
+    assert.throws(() => readFileSync(statusFile), { code: "ENOENT" });
 
     for (const stage of ["selecting", "plan-approval", "plan-rejected", "planning", "plan-approval"]) {
-        await expectUpdate({ issue, stage }, 204);
-        assert.equal(readFileSync(statusFile, "utf8"), `${issue} | ${stage}`);
+        await expectUpdate({ issue: 7, stage }, 204);
+        assert.deepEqual(readSavedIssues(), { 7: { open: false, status: stage, title: null } });
     }
+
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 });
 
 test("every stage is accepted with and without an issue", async () => {
     for (const stage of [...stages, "stopped: plan | rejected"]) {
-        await expectUpdate({ stage }, 204);
-        assert.equal(readFileSync(statusFile, "utf8"), stage);
+        await expectUpdate({ issue: 7, stage }, 204);
+        const savedStatus = readFileSync(statusFile, "utf8");
 
-        await expectUpdate({ issue: "#7 Ünïcode | ✓", stage }, 204);
-        assert.equal(readFileSync(statusFile, "utf8"), `#7 Ünïcode | ✓ | ${stage}`);
+        await expectUpdate({ stage }, 204);
+        assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
+        assert.equal(readSavedIssues()[7].status, stage);
     }
 });
 
+test("interleaved progress, completion and retries change only the reported issue", async () => {
+    writeFileSync(ghCalls, "");
+    await expectUpdate({ issue: 5, stage: "planning" }, 204);
+    await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
+    await expectUpdate({ issue: 5, stage: "awaiting-merge" }, 204);
+    assert.equal(readFileSync(ghCalls, "utf8"), "");
+
+    const bothActive = "Current\n#5 Five | awaiting-merge\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#8 Eight";
+    const issueAwaitingApproval = { open: true, status: "plan-approval", title: "Ünïcode | ✓" };
+    await expectStatus(200, bothActive);
+    assert.deepEqual(await fetchDashboardJson(), {
+        error: null,
+        issues: {
+            5: { open: true, status: "awaiting-merge", title: "Five" },
+            7: issueAwaitingApproval,
+            8: { open: true, status: null, title: "Eight" },
+        },
+    });
+
+    for (const stage of ["completed", "stopped: cancelled"]) {
+        await expectUpdate({ issue: 5, stage }, 204);
+        assert.deepEqual(readSavedIssues()[7], issueAwaitingApproval);
+        await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
+
+        const { issues } = await fetchDashboardJson();
+        assert.equal(issues[5].status, stage);
+        assert.deepEqual(issues[7], issueAwaitingApproval);
+
+        await expectUpdate({ issue: 5, stage: "awaiting-merge" }, 204);
+        await expectStatus(200, bothActive);
+    }
+});
+
+test("closed issues keep their outcomes without returning to the cached backlog", async () => {
+    await expectUpdate({ issue: 5, stage: "post-merge" }, 204);
+    await expectUpdate({ issue: 8, stage: "stopped: cancelled" }, 204);
+    await expectStatus(200, "Current\n#5 Five | post-merge\n\nBacklog\n#7 Ünïcode | ✓\n#8 Eight");
+
+    mockGh("#7 Seven\n");
+    await expectStatus(200, "Current\n#5 Five | post-merge\n\nBacklog\n#7 Seven");
+    await expectUpdate({ issue: 5, stage: "completed" }, 204);
+
+    mockGh({ code: 1, stderr: "offline" });
+    await restartDashboard();
+    await expectStatus(200, "Current\nNo active issue\n\nBacklog\n#7 Seven\n\nCannot load open issues: offline");
+    assert.deepEqual(await fetchDashboardJson(), {
+        error: "Cannot load open issues: offline",
+        issues: {
+            5: { open: false, status: "completed", title: "Five" },
+            7: { open: true, status: null, title: "Seven" },
+            8: { open: false, status: "stopped: cancelled", title: "Eight" },
+        },
+    });
+});
+
+test("overlapping page loads share a fetch without losing a concurrent update", { timeout: 10000 }, async () => {
+    writeFileSync(ghCalls, "");
+    mockGh({ hold: true, stdout: openIssues });
+
+    // Send both requests on one connection before releasing the GitHub response.
+    const request = "GET /status HTTP/1.1\r\nHost: localhost\r\n";
+    const fetchStarted = once(dashboard, "message");
+    const pendingPages = sendRawRequest(`${request}\r\n${request}Connection: close\r\n\r\n`);
+    await fetchStarted;
+
+    try {
+        await expectUpdate({ issue: 5, stage: "planning" }, 204);
+    } finally {
+        dashboard.send("release");
+    }
+
+    const expected = "Current\n#5 Five | planning\n\nBacklog\n#7 Ünïcode | ✓\n#8 Eight";
+    const responses = (await pendingPages).split("HTTP/1.1 200 OK").slice(1);
+    assert.equal(responses.length, 2);
+    for (const response of responses) {
+        assert.ok(response.includes(expected));
+    }
+    assert.deepEqual(readSavedIssues()[5], { open: true, status: "planning", title: "Five" });
+    assert.equal(readFileSync(ghCalls, "utf8").trim().split("\n").length, 1);
+
+    mockGh("#5 Renamed\n");
+    await expectStatus(200, "Current\n#5 Renamed | planning\n\nBacklog");
+});
+
 test("invalid updates and page writes leave the status unchanged", async () => {
-    mockGh(openIssues);
-    const saved = "#7 Ünïcode | ✓ | planning";
-    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "planning" }, 204);
+    await expectUpdate({ issue: 7, stage: "planning" }, 204);
+    const saved = readFileSync(statusFile, "utf8");
 
     for (const body of [
         {},
-        { issue: "#7 Ünïcode | ✓" },
+        { issue: 7 },
         { stage: 7 },
-        { issue: 7, stage: "planning" },
+        { issue: 0, stage: "planning" },
+        { issue: -1, stage: "planning" },
+        { issue: 1.2, stage: "planning" },
+        { issue: Number.MAX_SAFE_INTEGER + 1, stage: "planning" },
+        { issue: "7", stage: "planning" },
         { issue: null, stage: "planning" },
         "null",
         "[]",
@@ -275,12 +392,10 @@ test("invalid updates and page writes leave the status unchanged", async () => {
         "planning",
         "",
         { issue: "", stage: "planning" },
-        { issue: "7 Title", stage: "planning" },
-        { issue: "#7", stage: "planning" },
-        { issue: "#7 Title", stage: "reviewing" },
+        { issue: "#7 Title", stage: "planning" },
+        { issue: 7, stage: "reviewing" },
         { stage: "selecting\nplanning" },
         { stage: "planning\r\n" },
-        { issue: "#7 Title\nplanning", stage: "planning" },
         { stage: "stopped: " },
     ]) {
         await expectUpdate(body, 400, "Invalid Foundry status.");
@@ -293,12 +408,12 @@ test("invalid updates and page writes leave the status unchanged", async () => {
     assert.equal((await get("/")).status, 404);
 
     assert.equal(readFileSync(statusFile, "utf8"), saved);
-    await expectStatus(200, `Current\n${saved}\n\nBacklog\n#5 Five\n#8 Eight`);
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
 });
 
 test("an update split inside a UTF-8 character is saved intact", async () => {
     await expectUpdate({ stage: "selecting" }, 204);
-    const body = Buffer.from(JSON.stringify({ issue: "#7 Ünïcode | ✓", stage: "planning" }));
+    const body = Buffer.from(JSON.stringify({ issue: 7, stage: "stopped: Ünïcode | ✓" }));
     const split = body.indexOf(Buffer.from("Ü")) + 1;
     const chunk = part => Buffer.concat([Buffer.from(`${part.length.toString(16)}\r\n`), part, Buffer.from("\r\n")]);
 
@@ -314,28 +429,26 @@ test("an update split inside a UTF-8 character is saved intact", async () => {
     );
 
     assert.match(response, /^HTTP\/1\.1 204 No Content\r\n/);
-    assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | planning");
+    assert.equal(readSavedIssues()[7].status, "stopped: Ünïcode | ✓");
 });
 
 test("a failed save keeps the previous status", async () => {
     mockGh(openIssues);
-    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "planning" }, 204);
+    await expectUpdate({ issue: 7, stage: "planning" }, 204);
+    const saved = readFileSync(statusFile, "utf8");
 
     chmodSync(statusFile, 0o444);
     try {
-        await expectUpdate(
-            { issue: "#7 Ünïcode | ✓", stage: "implementing" },
-            500,
-            "Cannot save Foundry status: EPERM",
-        );
-        assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | planning");
-        await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
+        await expectUpdate({ issue: 7, stage: "implementing" }, 500, "Cannot save Foundry status: EPERM");
+        await expectStatus(500, "Cannot save Foundry status: EPERM");
+        assert.equal(readFileSync(statusFile, "utf8"), saved);
     } finally {
         chmodSync(statusFile, 0o666);
     }
 
-    await expectUpdate({ issue: "#7 Ünïcode | ✓", stage: "implementing" }, 204);
-    assert.equal(readFileSync(statusFile, "utf8"), "#7 Ünïcode | ✓ | implementing");
+    await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
+    await expectUpdate({ issue: 7, stage: "implementing" }, 204);
+    assert.equal(readSavedIssues()[7].status, "implementing");
 });
 
 test("HTTP methods and paths", async () => {
@@ -343,14 +456,14 @@ test("HTTP methods and paths", async () => {
     assert.equal((await get("/status", "HEAD")).status, 200);
     assert.equal((await get("/x")).status, 404);
 
-    await expectUpdate({ stage: "planning" }, 204);
+    await expectUpdate({ issue: 7, stage: "planning" }, 204);
     const put = await fetch(`http://${host}:${port}/update`, {
-        body: JSON.stringify({ stage: "completed" }),
+        body: JSON.stringify({ issue: 7, stage: "completed" }),
         method: "PUT",
     });
     assert.equal(put.status, 405);
     assert.equal(put.headers.get("allow"), "GET, HEAD");
-    assert.equal(readFileSync(statusFile, "utf8"), "planning");
+    assert.equal(readSavedIssues()[7].status, "planning");
 
     const head = await sendRawRequest(`HEAD /status HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
     assert.match(head, /^HTTP\/1\.1 200 OK\r\n/);
@@ -363,14 +476,15 @@ test("unrecognized methods and CONNECT get 405", async () => {
 });
 
 test("a second dashboard on the same port exits with code 1", { timeout: 10_000 }, async () => {
-    await expectUpdate({ stage: "planning" }, 204);
+    await expectUpdate({ issue: 7, stage: "planning" }, 204);
     const secondDashboard = startDashboard(port);
     const [code] = await once(secondDashboard, "close");
 
     assert.equal(code, 1);
     assert.match(secondDashboard.stderrText, /^Dashboard failed: listen EADDRINUSE/);
-    assert.equal(readFileSync(statusFile, "utf8"), "planning");
+    assert.equal(readSavedIssues()[7].status, "planning");
     assert.equal((await get()).status, 200);
-    await expectUpdate({ stage: "implementing" }, 204);
-    assert.equal(readFileSync(statusFile, "utf8"), "implementing");
+
+    await expectUpdate({ issue: 7, stage: "implementing" }, 204);
+    assert.equal(readSavedIssues()[7].status, "implementing");
 });

@@ -4,7 +4,6 @@ const { createServer } = require("node:http");
 const { dirname, join } = require("node:path");
 
 const host = "127.0.0.1";
-const issuePattern = /^#\d+ .+$/;
 const openIssueArgs = [
     "api",
     "--paginate",
@@ -29,25 +28,172 @@ const stages = [
     "selecting",
     "validating",
 ];
-let lastStatus = "";
+let pendingRefresh;
 const stagePattern = new RegExp(`^(?:${stages.join("|")}|stopped: .+)$`);
-const statusFile = join(__dirname, "tmp", "foundry_status.txt");
+const statusFile = join(__dirname, "tmp", "foundry_status.json");
 const temporaryStatusFile = `${statusFile}.tmp`;
 
-function sendDashboard(response, status) {
-    // A stop reason can itself contain " | ", so the stage is not simply the text after the last separator.
-    const finished = status.endsWith(" | completed") || status.includes(" | stopped: ");
-    const activeIssueMatch = finished ? null : /^#(\d+) .* \| /.exec(status);
-    const activeIssuePrefix = activeIssueMatch && `#${activeIssueMatch[1]} `;
-    const current = activeIssueMatch ? status : "No active issue";
+function isValidIssueNumber(number) {
+    return Number.isSafeInteger(number) && number > 0;
+}
 
+function isValidStage(stage) {
+    return typeof stage === "string" && stagePattern.test(stage);
+}
+
+function validateSavedIssue(key, issue) {
+    const number = Number(key);
+    if (!isValidIssueNumber(number) || String(number) !== key) {
+        throw new Error("Invalid issue number");
+    }
+
+    if (typeof issue?.open !== "boolean") {
+        throw new Error("Invalid issue membership");
+    }
+
+    // Until an issue is loaded from GitHub, it has no title and is not open.
+    const hasTitle = typeof issue.title === "string" && issue.title.length > 0;
+    const isLoaded = issue.open || issue.title !== null;
+    if (!hasTitle && isLoaded) {
+        throw new Error("Invalid issue title");
+    }
+
+    if (issue.status !== null && !isValidStage(issue.status)) {
+        throw new Error("Invalid issue status");
+    }
+}
+
+function readIssues() {
+    let issues;
+    try {
+        issues = JSON.parse(readFileSync(statusFile, "utf8"));
+    } catch (error) {
+        if (error.code === "ENOENT") return {};
+        throw error;
+    }
+
+    if (!issues || typeof issues !== "object" || Array.isArray(issues)) {
+        throw new Error("Invalid issue list");
+    }
+
+    for (const [key, issue] of Object.entries(issues)) {
+        validateSavedIssue(key, issue);
+    }
+
+    return issues;
+}
+
+function saveIssues(issues) {
+    mkdirSync(dirname(statusFile), { recursive: true });
+
+    // Replace the previous status only after the entire file has been written.
+    writeFileSync(temporaryStatusFile, JSON.stringify(issues));
+    renameSync(temporaryStatusFile, statusFile);
+}
+
+function parseOpenIssues(stdout) {
+    const titles = new Map();
+
+    for (const line of stdout.split(/\r?\n/)) {
+        if (!line) continue;
+
+        const match = /^#([1-9]\d*) (.+)$/.exec(line);
+        if (!match || !isValidIssueNumber(Number(match[1]))) {
+            return null;
+        }
+
+        const [, number, title] = match;
+        titles.set(number, title);
+    }
+
+    return titles;
+}
+
+function mergeOpenIssues(issues, titles) {
+    // Keep closed issues only when a worker has reported progress on them.
+    for (const [number, issue] of Object.entries(issues)) {
+        if (titles.has(number)) continue;
+
+        if (issue.status === null) {
+            delete issues[number];
+        } else {
+            issue.open = false;
+        }
+    }
+
+    for (const [number, title] of titles) {
+        issues[number] = { open: true, status: issues[number]?.status ?? null, title };
+    }
+}
+
+function renderDashboard(issues, error) {
+    const backlog = [];
+    const current = [];
+
+    for (const [number, { open, status, title }] of Object.entries(issues)) {
+        const label = title ? `#${number} ${title}` : `#${number}`;
+        const isActive = status && status !== "completed" && !status.startsWith("stopped: ");
+        if (isActive) {
+            current.push(`${label} | ${status}`);
+        } else if (open) {
+            backlog.push(label);
+        }
+    }
+
+    if (!current.length) {
+        current.push("No active issue");
+    }
+
+    const lines = ["Current", ...current, "", "Backlog", ...backlog];
+    if (error) {
+        lines.push("", error);
+    }
+
+    return lines.join("\n");
+}
+
+function sendDashboard(response, json) {
+    // Requests that arrive during a GitHub fetch share its result.
+    if (pendingRefresh) {
+        pendingRefresh.push({ json, response });
+        return;
+    }
+
+    pendingRefresh = [{ json, response }];
     execFile("gh", openIssueArgs, { timeout: 10_000 }, (error, stdout, stderr) => {
-        // On a failed page gh has already printed earlier pages, so any stdout would be a partial list.
-        const backlog = error
-            ? [`Cannot load open issues: ${stderr.trim() || error.message.trim()}`]
-            : stdout.split("\n").filter(line => line && !(activeIssuePrefix && line.startsWith(activeIssuePrefix)));
+        const requests = pendingRefresh;
+        const titles = error ? null : parseOpenIssues(stdout);
+        pendingRefresh = undefined;
 
-        response.end(["Current", current, "", "Backlog", ...backlog].join("\n"));
+        // Read after gh returns so reports received during the fetch survive the merge.
+        let issues;
+        try {
+            issues = readIssues();
+
+            if (titles) {
+                mergeOpenIssues(issues, titles);
+                saveIssues(issues);
+            }
+        } catch (failure) {
+            const message = `Cannot ${issues ? "save" : "read"} Foundry status: ${failure.code ?? failure.message}`;
+            for (const { response } of requests) {
+                response.writeHead(500).end(message);
+            }
+
+            return;
+        }
+
+        const reason = error ? stderr.trim() || error.message.trim() : "Invalid GitHub issue list";
+        const warning = titles ? null : `Cannot load open issues: ${reason}`;
+
+        for (const { json, response } of requests) {
+            if (json) {
+                response.setHeader("Content-Type", "application/json; charset=utf-8");
+                response.end(JSON.stringify({ issues, error: warning }));
+            } else {
+                response.end(renderDashboard(issues, warning));
+            }
+        }
     });
 }
 
@@ -65,20 +211,9 @@ function respond(request, response) {
         return response.writeHead(404).end();
     }
 
-    // An empty file can be mid-write. A missing file clears the previous status.
-    try {
-        lastStatus = readFileSync(statusFile, "utf8").trim() || lastStatus;
-    } catch (error) {
-        if (error.code !== "ENOENT") {
-            return response.writeHead(500).end(`Cannot read Foundry status: ${error.code}`);
-        }
-        lastStatus = "";
-    }
-
-    sendDashboard(response, lastStatus);
+    sendDashboard(response, request.headers.accept === "application/json");
 }
 
-// Returns the status line an update describes, or null when the update is invalid.
 function readUpdate(body) {
     let update;
     try {
@@ -88,28 +223,36 @@ function readUpdate(body) {
     }
 
     const { issue, stage } = update ?? {};
-    if (typeof stage !== "string" || !stagePattern.test(stage)) return null;
-    if (issue === undefined) return stage;
-    if (typeof issue !== "string" || !issuePattern.test(issue)) return null;
-    return `${issue} | ${stage}`;
+    if (!isValidStage(stage) || (issue !== undefined && !isValidIssueNumber(issue))) {
+        return null;
+    }
+
+    return { issue, stage };
 }
 
 function saveStatus(request, response) {
     const chunks = [];
     request.on("data", chunk => chunks.push(chunk));
     request.on("end", () => {
-        const status = readUpdate(Buffer.concat(chunks).toString("utf8"));
-        if (status === null) {
+        const update = readUpdate(Buffer.concat(chunks).toString("utf8"));
+        if (!update) {
             return response.writeHead(400).end("Invalid Foundry status.");
         }
 
-        // Saving through a temporary file keeps the previous status when a write fails.
+        // A worker can report its stage before it has selected an issue.
+        if (update.issue === undefined) {
+            return response.writeHead(204).end();
+        }
+
+        let issues;
         try {
-            mkdirSync(dirname(statusFile), { recursive: true });
-            writeFileSync(temporaryStatusFile, status);
-            renameSync(temporaryStatusFile, statusFile);
+            issues = readIssues();
+            issues[update.issue] ??= { open: false, status: null, title: null };
+            issues[update.issue].status = update.stage;
+            saveIssues(issues);
         } catch (error) {
-            return response.writeHead(500).end(`Cannot save Foundry status: ${error.code}`);
+            const message = `Cannot ${issues ? "save" : "read"} Foundry status: ${error.code ?? error.message}`;
+            return response.writeHead(500).end(message);
         }
 
         response.writeHead(204).end();
