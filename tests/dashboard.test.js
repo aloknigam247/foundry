@@ -94,14 +94,15 @@ async function expectStatus(code, body) {
     return response;
 }
 
-function savedIssues() {
+function readSavedIssues() {
     return JSON.parse(readFileSync(statusFile, "utf8"));
 }
 
-async function getIssues() {
+async function fetchDashboardJson() {
     const response = await fetch(`http://${host}:${port}/status`, { headers: { Accept: "application/json" } });
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("content-type"), "application/json; charset=utf-8");
+
     return response.json();
 }
 
@@ -117,6 +118,7 @@ async function restartDashboard() {
     const closed = once(dashboard, "close");
     dashboard.kill();
     await closed;
+
     await launchDashboard();
 }
 
@@ -149,17 +151,19 @@ test("unreadable and malformed issue lists are not overwritten", async () => {
     await expectStatus(500, "Cannot read Foundry status: EISDIR");
     rmSync(statusFile, { recursive: true });
 
-    for (const invalid of ["", "[]", "null", '{"5":null}', '{"5":{"open":true,"title":null,"status":null}}']) {
-        writeFileSync(statusFile, invalid);
+    for (const invalidList of ["", "[]", "null", '{"5":null}', '{"5":{"open":true,"title":null,"status":null}}']) {
+        writeFileSync(statusFile, invalidList);
+
         assert.equal((await get()).status, 500);
         assert.equal((await update({ issue: 5, stage: "planning" })).status, 500);
-        assert.equal(readFileSync(statusFile, "utf8"), invalid);
+        assert.equal(readFileSync(statusFile, "utf8"), invalidList);
     }
 });
 
 test("current shows the active issue's latest stage and backlog the other open issues", async () => {
     mockGh(openIssues);
     rmSync(ghCalls, { force: true });
+
     await expectUpdate({ issue: 7, stage: "selecting" }, 204);
     const response = await expectStatus(200, "Current\n#7 Ünïcode | ✓ | selecting\n\nBacklog\n#5 Five\n#8 Eight");
     assert.equal(response.headers.get("content-type"), "text/plain; charset=utf-8");
@@ -193,7 +197,7 @@ test("without an active issue every open issue is in the backlog", async () => {
     for (const stage of ["completed", "stopped: plan | rejected"]) {
         await expectUpdate({ issue: 7, stage }, 204);
         await expectStatus(200, expected);
-        assert.deepEqual((await getIssues()).issues[7], { open: true, status: stage, title: "Ünïcode | ✓" });
+        assert.deepEqual((await fetchDashboardJson()).issues[7], { open: true, status: stage, title: "Ünïcode | ✓" });
     }
 });
 
@@ -219,12 +223,13 @@ test("a failed first fetch shows active numbers without titles or a partial back
     mockGh({ code: 1, stderr: "gh: Server Error (HTTP 502)\n", stdout: '#5 Five\n{"message":"Server Error"}' });
     await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
     await expectUpdate({ issue: 8, stage: "completed" }, 204);
-    const saved = readFileSync(statusFile, "utf8");
+    const savedStatus = readFileSync(statusFile, "utf8");
+
     await expectStatus(
         200,
         "Current\n#7 | plan-approval\n\nBacklog\n\nCannot load open issues: gh: Server Error (HTTP 502)",
     );
-    assert.equal(readFileSync(statusFile, "utf8"), saved);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh(openIssues);
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
@@ -236,19 +241,21 @@ test("a missing or timed-out gh keeps the latest reports and cached titles acros
     await restartDashboard();
 
     await expectUpdate({ issue: 7, stage: "plan-approval" }, 204);
-    const saved = readFileSync(statusFile, "utf8");
-    const page = "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight\n\nCannot load open issues: ";
+    const pageWithError =
+        "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight\n\nCannot load open issues: ";
+    const savedStatus = readFileSync(statusFile, "utf8");
+
     mockGh({ code: 1, message: "spawn gh ENOENT" });
-    await expectStatus(200, `${page}spawn gh ENOENT`);
-    assert.equal(readFileSync(statusFile, "utf8"), saved);
+    await expectStatus(200, `${pageWithError}spawn gh ENOENT`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh({ code: 1, message: "Command failed: gh api\n", stdout: "#5 Five\n" });
-    await expectStatus(200, `${page}Command failed: gh api`);
-    assert.equal(readFileSync(statusFile, "utf8"), saved);
+    await expectStatus(200, `${pageWithError}Command failed: gh api`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh("#5 Five\ninvalid\n");
-    await expectStatus(200, `${page}Invalid GitHub issue list`);
-    assert.equal(readFileSync(statusFile, "utf8"), saved);
+    await expectStatus(200, `${pageWithError}Invalid GitHub issue list`);
+    assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
 
     mockGh("#7 Renamed | stopped: example\n#9 Nine\n");
     await expectStatus(200, "Current\n#7 Renamed | stopped: example | plan-approval\n\nBacklog\n#9 Nine");
@@ -264,18 +271,20 @@ test("updates create the status file and reload shows the latest stage", async (
 
     for (const stage of ["selecting", "plan-approval", "plan-rejected", "planning", "plan-approval"]) {
         await expectUpdate({ issue: 7, stage }, 204);
-        assert.deepEqual(savedIssues(), { 7: { open: false, status: stage, title: null } });
+        assert.deepEqual(readSavedIssues(), { 7: { open: false, status: stage, title: null } });
     }
+
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
 });
 
 test("every stage is accepted with and without an issue", async () => {
     for (const stage of [...stages, "stopped: plan | rejected"]) {
         await expectUpdate({ issue: 7, stage }, 204);
-        const saved = readFileSync(statusFile, "utf8");
+        const savedStatus = readFileSync(statusFile, "utf8");
+
         await expectUpdate({ stage }, 204);
-        assert.equal(readFileSync(statusFile, "utf8"), saved);
-        assert.equal(savedIssues()[7].status, stage);
+        assert.equal(readFileSync(statusFile, "utf8"), savedStatus);
+        assert.equal(readSavedIssues()[7].status, stage);
     }
 });
 
@@ -286,28 +295,29 @@ test("interleaved progress, completion and retries change only the reported issu
     await expectUpdate({ issue: 5, stage: "awaiting-merge" }, 204);
     assert.equal(readFileSync(ghCalls, "utf8"), "");
 
-    const waiting = { open: true, status: "plan-approval", title: "Ünïcode | ✓" };
-    const both = "Current\n#5 Five | awaiting-merge\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#8 Eight";
-    await expectStatus(200, both);
-    assert.deepEqual(await getIssues(), {
+    const bothActive = "Current\n#5 Five | awaiting-merge\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#8 Eight";
+    const issueAwaitingApproval = { open: true, status: "plan-approval", title: "Ünïcode | ✓" };
+    await expectStatus(200, bothActive);
+    assert.deepEqual(await fetchDashboardJson(), {
         error: null,
         issues: {
             5: { open: true, status: "awaiting-merge", title: "Five" },
-            7: waiting,
+            7: issueAwaitingApproval,
             8: { open: true, status: null, title: "Eight" },
         },
     });
 
     for (const stage of ["completed", "stopped: cancelled"]) {
         await expectUpdate({ issue: 5, stage }, 204);
-        assert.deepEqual(savedIssues()[7], waiting);
+        assert.deepEqual(readSavedIssues()[7], issueAwaitingApproval);
         await expectStatus(200, "Current\n#7 Ünïcode | ✓ | plan-approval\n\nBacklog\n#5 Five\n#8 Eight");
-        const { issues } = await getIssues();
+
+        const { issues } = await fetchDashboardJson();
         assert.equal(issues[5].status, stage);
-        assert.deepEqual(issues[7], waiting);
+        assert.deepEqual(issues[7], issueAwaitingApproval);
 
         await expectUpdate({ issue: 5, stage: "awaiting-merge" }, 204);
-        await expectStatus(200, both);
+        await expectStatus(200, bothActive);
     }
 });
 
@@ -315,6 +325,7 @@ test("closed issues keep their outcomes without returning to the cached backlog"
     await expectUpdate({ issue: 5, stage: "post-merge" }, 204);
     await expectUpdate({ issue: 8, stage: "stopped: cancelled" }, 204);
     await expectStatus(200, "Current\n#5 Five | post-merge\n\nBacklog\n#7 Ünïcode | ✓\n#8 Eight");
+
     mockGh("#7 Seven\n");
     await expectStatus(200, "Current\n#5 Five | post-merge\n\nBacklog\n#7 Seven");
     await expectUpdate({ issue: 5, stage: "completed" }, 204);
@@ -322,7 +333,7 @@ test("closed issues keep their outcomes without returning to the cached backlog"
     mockGh({ code: 1, stderr: "offline" });
     await restartDashboard();
     await expectStatus(200, "Current\nNo active issue\n\nBacklog\n#7 Seven\n\nCannot load open issues: offline");
-    assert.deepEqual(await getIssues(), {
+    assert.deepEqual(await fetchDashboardJson(), {
         error: "Cannot load open issues: offline",
         issues: {
             5: { open: false, status: "completed", title: "Five" },
@@ -335,10 +346,13 @@ test("closed issues keep their outcomes without returning to the cached backlog"
 test("overlapping page loads share a fetch without losing a concurrent update", { timeout: 10000 }, async () => {
     writeFileSync(ghCalls, "");
     mockGh({ hold: true, stdout: openIssues });
-    const held = once(dashboard, "message");
+
+    // Send both requests on one connection before releasing the GitHub response.
     const request = "GET /status HTTP/1.1\r\nHost: localhost\r\n";
-    const pages = sendRawRequest(`${request}\r\n${request}Connection: close\r\n\r\n`);
-    await held;
+    const fetchStarted = once(dashboard, "message");
+    const pendingPages = sendRawRequest(`${request}\r\n${request}Connection: close\r\n\r\n`);
+    await fetchStarted;
+
     try {
         await expectUpdate({ issue: 5, stage: "planning" }, 204);
     } finally {
@@ -346,11 +360,14 @@ test("overlapping page loads share a fetch without losing a concurrent update", 
     }
 
     const expected = "Current\n#5 Five | planning\n\nBacklog\n#7 Ünïcode | ✓\n#8 Eight";
-    const responses = (await pages).split("HTTP/1.1 200 OK").slice(1);
+    const responses = (await pendingPages).split("HTTP/1.1 200 OK").slice(1);
     assert.equal(responses.length, 2);
-    for (const response of responses) assert.ok(response.includes(expected));
-    assert.deepEqual(savedIssues()[5], { open: true, status: "planning", title: "Five" });
+    for (const response of responses) {
+        assert.ok(response.includes(expected));
+    }
+    assert.deepEqual(readSavedIssues()[5], { open: true, status: "planning", title: "Five" });
     assert.equal(readFileSync(ghCalls, "utf8").trim().split("\n").length, 1);
+
     mockGh("#5 Renamed\n");
     await expectStatus(200, "Current\n#5 Renamed | planning\n\nBacklog");
 });
@@ -412,7 +429,7 @@ test("an update split inside a UTF-8 character is saved intact", async () => {
     );
 
     assert.match(response, /^HTTP\/1\.1 204 No Content\r\n/);
-    assert.equal(savedIssues()[7].status, "stopped: Ünïcode | ✓");
+    assert.equal(readSavedIssues()[7].status, "stopped: Ünïcode | ✓");
 });
 
 test("a failed save keeps the previous status", async () => {
@@ -431,7 +448,7 @@ test("a failed save keeps the previous status", async () => {
 
     await expectStatus(200, "Current\n#7 Ünïcode | ✓ | planning\n\nBacklog\n#5 Five\n#8 Eight");
     await expectUpdate({ issue: 7, stage: "implementing" }, 204);
-    assert.equal(savedIssues()[7].status, "implementing");
+    assert.equal(readSavedIssues()[7].status, "implementing");
 });
 
 test("HTTP methods and paths", async () => {
@@ -446,7 +463,7 @@ test("HTTP methods and paths", async () => {
     });
     assert.equal(put.status, 405);
     assert.equal(put.headers.get("allow"), "GET, HEAD");
-    assert.equal(savedIssues()[7].status, "planning");
+    assert.equal(readSavedIssues()[7].status, "planning");
 
     const head = await sendRawRequest(`HEAD /status HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`);
     assert.match(head, /^HTTP\/1\.1 200 OK\r\n/);
@@ -465,8 +482,9 @@ test("a second dashboard on the same port exits with code 1", { timeout: 10_000 
 
     assert.equal(code, 1);
     assert.match(secondDashboard.stderrText, /^Dashboard failed: listen EADDRINUSE/);
-    assert.equal(savedIssues()[7].status, "planning");
+    assert.equal(readSavedIssues()[7].status, "planning");
     assert.equal((await get()).status, 200);
+
     await expectUpdate({ issue: 7, stage: "implementing" }, 204);
-    assert.equal(savedIssues()[7].status, "implementing");
+    assert.equal(readSavedIssues()[7].status, "implementing");
 });
