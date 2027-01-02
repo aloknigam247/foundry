@@ -1,15 +1,18 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineWorkflow, joinSession } from "@microsoft/copilot-sdk/extension";
 
 const CRITIC_AGENTS = ["rubber-duck", "general-purpose"];
+const FIX_ISSUE_PATH = path.join(homedir(), ".copilot", "skills", "fix-issue", "SKILL.md");
 // Workflow-declared agents get no file or shell tools, so lenses run as a built-in catalog agent.
 const LENS_AGENTS = ["rubber-duck", "general-purpose"];
 const LOCAL_REVIEW_RULE =
-  "Use only this repository's local diff and relevant source, tests, configuration, and documentation; follow " +
-  "code references only as needed to verify findings. Do not use web searches or fetches, remote GitHub lookups, " +
+  "Use only this repository's local diff and relevant source, tests, configuration, and documentation. " +
+  `You may also read the installed fix-issue skill at ${FIX_ISSUE_PATH}. Follow code references only as needed ` +
+  "to verify findings. Do not use web searches or fetches, remote GitHub lookups, " +
   "past sessions, other repositories, or network commands. If local evidence is insufficient, report that " +
   "limitation instead of researching externally.";
 const GUIDES =
@@ -194,8 +197,9 @@ function changeBrief(scope) {
 
   return (
     `Review only the worktree at ${scope.worktree}; relative paths in this prompt are relative to it. Your ` +
-    `working directory may be another checkout: read and search only files under that worktree, by absolute ` +
-    `path, and run git as \`git -C ${quotedWorktree}\`. The change is the diff between base ${scope.base} ` +
+    `working directory may be another checkout: use absolute paths and limit reads and searches to that ` +
+    `worktree. The only file you may read outside it is ${FIX_ISSUE_PATH}. Run git as \`git -C ${quotedWorktree}\`. ` +
+    `The change is the diff between base ${scope.base} ` +
     `and that working tree: run \`git -C ${quotedWorktree} diff ${scope.base}\` and read untracked files ` +
     `(status ?). Changed files:\n${scope.files.join("\n")}`
   );
@@ -252,6 +256,8 @@ async function critique(ctx, findings, scope) {
 }
 
 async function reviewLens(ctx, key, scope) {
+  const findings = [];
+
   for (const agent of LENS_AGENTS) {
     const result = await ctx.agent(lensPrompt(key, scope), {
       agent,
@@ -259,13 +265,17 @@ async function reviewLens(ctx, key, scope) {
       schema: FINDINGS_SCHEMA,
     });
 
-    if (result?.complete) {
-      return result;
+    if (result) {
+      findings.push(...result.findings);
+      if (result.complete) {
+        return { complete: true, findings };
+      }
     }
+
     ctx.log(`Review lens ${key} failed with ${agent}`);
   }
 
-  return null;
+  return { complete: false, findings };
 }
 
 const codeReview = defineWorkflow({
@@ -295,9 +305,9 @@ const codeReview = defineWorkflow({
     ctx.phase("Review");
     const lensKeys = Object.keys(LENSES);
     const lensResults = await ctx.parallel(lensKeys.map((key) => () => reviewLens(ctx, key, scope)));
-    const failedLenses = lensKeys.filter((_, index) => lensResults[index] === null);
+    const failedLenses = lensKeys.filter((_, index) => !lensResults[index].complete);
     const findings = lensKeys.flatMap((key, index) =>
-      (lensResults[index]?.findings ?? []).map((finding, findingIndex) => ({
+      lensResults[index].findings.map((finding, findingIndex) => ({
         id: `${key}-${findingIndex + 1}`,
         lens: key,
         ...finding,
